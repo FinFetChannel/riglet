@@ -8,10 +8,16 @@ pygame + ffmpeg, no engine required.
 ## Install
 
 ```sh
-pip install -e .          # or: pip install -r requirements.txt
+pip install riglet     # PyPI
 ```
 
-Python 3.9+. The only Python dependency is `pygame-ce`.
+For development on this repo:
+
+```sh
+pip install -e .       # or: pip install -r requirements.txt
+```
+
+Python 3.9+. The only Python dependency is `pygame-ce` (pygame 2.x API).
 
 ## External tools (optional but recommended)
 
@@ -76,18 +82,18 @@ anim.set_mouth("X")             # viseme shape, if lip-syncing
 
 Exported `*_rig_vN.json` / `*_cycle_*_vN.json` files load directly via
 `model.clip()` — keyframes and per-bone `variant`/`mirror` pose fields all
-carry over. `test_game.py` is a runnable demo: drop rig
-JSONs next to `model/` and run it from the project folder.
+carry over. `game_test_model_sample/` is a runnable demo: drop rig
+JSONs into its `output/` and run `test_game.py` from that folder.
 
 ## Layout
 
 ```
 riglet/         the package (editor, runtime, export)
 main.py         thin CLI shim (same as `python -m riglet`)
-test_game.py    cutout_player demo
-model/          dev character + rig conventions (see model/README.md)
+game_test_model_sample/  cutout_player demo + sample model/output
+game_test_model_sample/model/README.md  art/rig conventions
 pyproject.toml  packaging (name: riglet)
-requirements.txt  pygame-ce pin
+requirements.txt  pygame-ce floor
 ```
 
 Projects, settings, and cycle assignments are stored next to the code
