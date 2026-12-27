@@ -1,0 +1,569 @@
+{
+  "render_order": [
+    "armR",
+    "foreR",
+    "handR",
+    "footR",
+    "shinR",
+    "legR",
+    "footL",
+    "shinL",
+    "legL",
+    "hips",
+    "torso",
+    "armL",
+    "foreL",
+    "handL",
+    "head",
+    "mouth",
+    "eyeL",
+    "eyeR",
+    "browL",
+    "browR"
+  ],
+  "nodes": [
+    {
+      "name": "armR",
+      "parent": "torso",
+      "x": 60.49,
+      "y": -88.01,
+      "a0": -8.5,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          71.1,
+          72.2
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "upper_arm.png"
+      }
+    },
+    {
+      "name": "foreR",
+      "parent": "armR",
+      "x": 4.8,
+      "y": 95.06,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          31.6,
+          21.5
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "lower_arm.png"
+      }
+    },
+    {
+      "name": "handR",
+      "parent": "foreR",
+      "x": 3.22,
+      "y": 59.54,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          37.5,
+          1.0
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "hand.png"
+      }
+    },
+    {
+      "name": "footR",
+      "parent": "shinR",
+      "x": 0.04,
+      "y": 129.8,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          58.3,
+          33.6
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "foot.png"
+      }
+    },
+    {
+      "name": "shinR",
+      "parent": "legR",
+      "x": 19.34,
+      "y": 155.42,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          73.9,
+          53.8
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "lower_leg.png"
+      }
+    },
+    {
+      "name": "legR",
+      "parent": "hips",
+      "x": 21.54,
+      "y": -4.24,
+      "a0": 2.3,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          86.4,
+          33.3
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "upper_leg.png"
+      }
+    },
+    {
+      "name": "footL",
+      "parent": "shinL",
+      "x": 0.31,
+      "y": 126.61,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          61.2,
+          36.2
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "foot.png"
+      }
+    },
+    {
+      "name": "shinL",
+      "parent": "legL",
+      "x": 26.3,
+      "y": 155.83,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "image": "lower_leg.png",
+        "pivot": [
+          82.9,
+          68.5
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "mirror": false,
+        "limb": false
+      }
+    },
+    {
+      "name": "legL",
+      "parent": "hips",
+      "x": -34.42,
+      "y": 3.76,
+      "a0": 2.8,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          71.4,
+          40.8
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "upper_leg.png"
+      }
+    },
+    {
+      "name": "hips",
+      "parent": null,
+      "x": 408.32,
+      "y": 405.0,
+      "a0": 2.6,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          195.8,
+          221.3
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "hip.png"
+      }
+    },
+    {
+      "name": "torso",
+      "parent": "hips",
+      "x": -2.35,
+      "y": -69.89,
+      "a0": 1.5,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          244.8,
+          471.7
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "torso.png"
+      }
+    },
+    {
+      "name": "armL",
+      "parent": "torso",
+      "x": -55.05,
+      "y": -94.06,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          47.5,
+          42.2
+        ],
+        "scale": 0.3,
+        "mirror": true,
+        "angle": 0.0,
+        "limb": false,
+        "image": "upper_arm.png"
+      }
+    },
+    {
+      "name": "foreL",
+      "parent": "armL",
+      "x": -14.0,
+      "y": 100.0,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          38.5,
+          18.3
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "lower_arm.png"
+      }
+    },
+    {
+      "name": "handL",
+      "parent": "foreL",
+      "x": 3.36,
+      "y": 62.21,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          37.4,
+          8.5
+        ],
+        "scale": 0.3,
+        "mirror": true,
+        "angle": 0.0,
+        "limb": false,
+        "image": "hand.png"
+      }
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "x": 2.08,
+      "y": -134.42,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          137.9,
+          295.7
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "head.png"
+      }
+    },
+    {
+      "name": "mouth",
+      "parent": "head",
+      "x": 0.0,
+      "y": -5.0,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "role": "mouth",
+      "part": {
+        "image": "X.png",
+        "pivot": [
+          42.5,
+          31.0
+        ],
+        "scale": 0.4,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false
+      }
+    },
+    {
+      "name": "eyeL",
+      "parent": "head",
+      "x": -11.5,
+      "y": -34.1,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "role": "eye",
+      "part": {
+        "pivot": [
+          25.5,
+          7.5
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "eye_open.png"
+      }
+    },
+    {
+      "name": "eyeR",
+      "parent": "head",
+      "x": 11.5,
+      "y": -34.1,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "role": "eye",
+      "part": {
+        "pivot": [
+          25.5,
+          7.5
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "eye_open.png"
+      }
+    },
+    {
+      "name": "browL",
+      "parent": "head",
+      "x": -11.7,
+      "y": -42.5,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          33.5,
+          10.0
+        ],
+        "scale": 0.3,
+        "angle": 0.0,
+        "limb": false,
+        "mirror": false,
+        "image": "eyebrow.png"
+      }
+    },
+    {
+      "name": "browR",
+      "parent": "head",
+      "x": 11.7,
+      "y": -42.5,
+      "a0": 0.0,
+      "kind": "none",
+      "size": 0.0,
+      "thick": 0.0,
+      "color": [
+        120,
+        120,
+        140,
+        255
+      ],
+      "part": {
+        "pivot": [
+          33.5,
+          10.0
+        ],
+        "scale": 0.3,
+        "mirror": true,
+        "angle": 0.0,
+        "limb": false,
+        "image": "eyebrow.png"
+      }
+    }
+  ]
+}
