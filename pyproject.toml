@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "riglet"
+version = "0.1.0"
+description = "Cutout-animation rig editor, timeline, and pygame runtime"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "pygame-ce>=2.5.8",
+]
+
+[project.scripts]
+riglet = "riglet.app:main"
+
+[tool.setuptools.packages.find]
+include = ["riglet*"]
