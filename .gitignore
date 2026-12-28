@@ -3,7 +3,6 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 dist/
-output/
 cutout.webm
 cutout_preview.webm
 *.tmp
