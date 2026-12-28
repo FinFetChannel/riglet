@@ -67,7 +67,8 @@ def _part_image(image):
 
 def _load_surface(path):
     surf = pygame.image.load(path)
-    if pygame.display.get_surface() is not None:
+    if pygame.display.get_surface() is not None \
+            and hasattr(surf, "convert_alpha"):
         surf = surf.convert_alpha()
     return surf
 

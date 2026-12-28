@@ -4,6 +4,7 @@ import bisect
 import json
 import os
 import subprocess
+import tempfile
 
 from . import paths
 from .audio import audio_duration
@@ -16,15 +17,43 @@ def rhubarb_path():
     return tool_path("rhubarb")
 
 CUE_CACHE_SUFFIX = ".cues.json"
-TSV_SUFFIX = ".tsv"
 LEAD_FRAMES = 1
 REST_SHAPE = "X"
+
+
+def _rhubarb_input(audio_path):
+    """Path rhubarb can decode: wav/ogg pass through, others via ffmpeg.
+
+    Returns (input_path, temp_path_or_None) — caller must delete the temp.
+    """
+    ext = os.path.splitext(str(audio_path))[1].lower()
+    if ext in (".wav", ".ogg"):
+        return str(audio_path), None
+    ffmpeg = tool_path("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError(
+            f"cannot lip-sync '{audio_path}': rhubarb reads wav/ogg only "
+            "and ffmpeg was not found to convert it")
+    fd, tmp = tempfile.mkstemp(suffix=".wav", prefix="riglet_")
+    os.close(fd)
+    r = subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-i", str(audio_path),
+         "-ar", "16000", "-ac", "1", tmp],
+        capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.getsize(tmp):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"ffmpeg could not convert '{audio_path}': "
+            f"{(r.stderr or '').strip()[-300:]}")
+    return tmp, tmp
 
 
 def get_cues(audio_path):
     """Return [(start_seconds, mouth_shape), ...], using the JSON cache."""
     cache_path = str(audio_path) + CUE_CACHE_SUFFIX
-    tsv_path = str(audio_path) + TSV_SUFFIX
     cues = None
     duration = None
 
@@ -45,9 +74,23 @@ def get_cues(audio_path):
             raise FileNotFoundError(
                 "rhubarb not found — set its path in the launcher config")
         tmp_out = cache_path + ".tmp"
-        print(f"Running Rhubarb on {audio_path}...")
-        subprocess.run([rhubarb, "-f", "json", "-q", "-o", tmp_out,
-                        str(audio_path)], capture_output=True, text=True)
+        rh_input, tmp_audio = _rhubarb_input(audio_path)
+        try:
+            print(f"Running Rhubarb on {audio_path}...")
+            proc = subprocess.run(
+                [rhubarb, "-f", "json", "-q", "-o", tmp_out, rh_input],
+                capture_output=True, text=True)
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"rhubarb failed on '{audio_path}': "
+                    f"{detail[-300:] or f'exit {proc.returncode}'}")
+        finally:
+            if tmp_audio:
+                try:
+                    os.remove(tmp_audio)
+                except OSError:
+                    pass
 
         if not os.path.exists(tmp_out):
             candidates = [p for p in os.listdir(".")
@@ -74,16 +117,7 @@ def get_cues(audio_path):
         except OSError:
             pass
 
-    write_tsv(cues, duration, tsv_path)
     return cues
-
-
-def write_tsv(cues, duration, path):
-    """Write time/shape rows for external tools such as Synfig."""
-    del duration  # Kept for compatibility with the original helper signature.
-    with open(path, "w") as f:
-        for start, shape in cues:
-            f.write(f"{start:.3f}\t{shape}\n")
 
 
 def make_shape_lookup(cues):
@@ -103,6 +137,5 @@ def make_shape_lookup(cues):
 
 __all__ = [
     "CUE_CACHE_SUFFIX", "FPS", "LEAD_FRAMES", "REST_SHAPE",
-    "TSV_SUFFIX", "get_cues", "rhubarb_path", "make_shape_lookup",
-    "write_tsv",
+    "get_cues", "rhubarb_path", "make_shape_lookup",
 ]

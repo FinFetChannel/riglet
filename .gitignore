@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+output/
+cutout.webm
+cutout_preview.webm
+*.tmp
+
+# machine-local app state
+settings.json
+projects.json

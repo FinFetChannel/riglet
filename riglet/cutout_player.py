@@ -279,7 +279,8 @@ def _load(path):
     surf = _IMAGE_CACHE.get(path)
     if surf is None:
         surf = pygame.image.load(path)
-        if pygame.display.get_init() and pygame.display.get_surface():
+        if pygame.display.get_init() and pygame.display.get_surface() \
+                and hasattr(surf, "convert_alpha"):
             surf = surf.convert_alpha()
         _IMAGE_CACHE[path] = surf
     return surf
