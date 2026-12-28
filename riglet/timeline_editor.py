@@ -158,16 +158,18 @@ def run_editor(cycle=None, screen=None):
         return max(4.0, end + 1.0)
 
     def apply_silent():
-        nonlocal shape_at, duration
+        nonlocal shape_at, duration, cues
         shape_at = lambda t: REST_SHAPE
         duration = _silent_duration()
+        cues = None
 
     def finish_audio_load(job):
         """Apply a finished cue job; runs on the main thread."""
-        nonlocal audio, shape_at, duration
+        nonlocal audio, shape_at, duration, cues
         try:
             if job["error"] is not None:
                 raise job["error"]
+            cues = job["cues"]
             shape_at = make_shape_lookup(job["cues"])
             duration = audio_duration(job["path"]) or 0.0
             pygame.mixer.music.load(job["path"])
@@ -199,6 +201,7 @@ def run_editor(cycle=None, screen=None):
 
     audio_job = None
     audio_cands = []
+    cues = None
     if cycle_mode:
         rig = Rig()
         rig.period = float(cycle["period"])
@@ -307,7 +310,7 @@ def run_editor(cycle=None, screen=None):
                 for b in rig.keys if rig.keys[b]
             }
         else:
-            save_rig(paths.TIMELINE_FILE, rig, audio)
+            save_rig(paths.TIMELINE_FILE, rig, audio, cues)
         saved_fp = _rig_fingerprint(rig)
 
     def load_cycle(idx):
@@ -598,7 +601,7 @@ def run_editor(cycle=None, screen=None):
                 f"cycle_{safe}")
         else:
             dst = export_file_path("rig", "json")
-            save_rig(dst, rig, audio)
+            save_rig(dst, rig, audio, cues)
 
     def cycle_ui_activate(act):
         """Apply a cycle-overlay action (shared by keys and clicks)."""

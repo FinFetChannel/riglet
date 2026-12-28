@@ -286,6 +286,53 @@ def _load(path):
     return surf
 
 
+def _resolve_clip_audio(raw, rig_path):
+    """Resolve a rig JSON 'audio' path: beside the JSON, project root, cwd."""
+    if not raw:
+        return None
+    if os.path.isabs(raw):
+        return raw if os.path.exists(raw) else None
+    base = os.path.dirname(os.path.abspath(rig_path))
+    for cand in (os.path.join(base, raw),
+                 os.path.join(os.path.dirname(base), raw),
+                 raw):
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
+def _shape_lookup(cues):
+    """shape_at(t) closure from [(start, shape), ...], or None."""
+    try:
+        cues = [(float(s), v) for s, v in cues]
+    except (TypeError, ValueError):
+        return None
+    if not cues:
+        return None
+    starts = [t for t, _ in cues]
+    shapes = [s for _, s in cues]
+    lead = 1.0 / 24.0          # LEAD_FRAMES / FPS, same as lipsync
+
+    def shape_at(t):
+        i = bisect.bisect_right(starts, t + lead) - 1
+        return shapes[max(0, min(i, len(shapes) - 1))]
+
+    return shape_at
+
+
+def _cue_lookup(audio_path):
+    """mouth shape_at(t) from a '<audio>.cues.json' cache, or None."""
+    cache = str(audio_path) + ".cues.json"
+    if not os.path.exists(cache):
+        return None
+    try:
+        with open(cache) as f:
+            cues = json.load(f)["cues"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return _shape_lookup(cues)
+
+
 # ---------------- clip ----------------
 class Clip:
     """One animation (rig.json): keyframes + period, bound to a model."""
@@ -301,8 +348,17 @@ class Clip:
             self.rig.set_keys(bone_name, kf)
             if kf:
                 period = max(period, max(t for t, _ in kf))
+        # cycle exports carry an explicit loop length that can exceed the
+        # last keyframe time — prefer it so Animator/sample_pose wrap right
+        declared = data.get("period")
+        if declared:
+            period = float(declared)
         self.rig.period = period or None
         self.period = period or 1.0
+        self.audio = _resolve_clip_audio(data.get("audio"), rig_path)
+        self.shape_at = (_shape_lookup(data["cues"]) if data.get("cues")
+                         else _cue_lookup(self.audio) if self.audio
+                         else None)
 
 
 # ---------------- model ----------------
@@ -528,6 +584,7 @@ class Animator:
         self.clip = clip
         if restart:
             self.t = 0.0
+        self.playing = True
 
     def set_mouth(self, shape):
         self.mouth_shape = shape

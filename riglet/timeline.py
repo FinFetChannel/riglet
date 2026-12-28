@@ -34,12 +34,23 @@ def load_rig(path=None):
     for name, kf in data.get("keyframes", {}).items():
         if name in rig.keys:
             rig.set_keys(name, kf)
-    raw = data.get("audio") or paths.AUDIO_FILE
+    # an audio explicitly set in project.json wins over the 'audio'
+    # stored in rig.json (which goes stale when the config changes);
+    # rig.json's value is the fallback for standalone rig files
+    assets = paths.load_project_json().get("assets", {})
+    configured = assets.get("audio") if isinstance(assets, dict) else None
+    raw = None
+    if configured:
+        cand = (configured if os.path.isabs(configured)
+                else os.path.join(paths.PROJECT_DIR, configured))
+        if os.path.exists(cand):
+            raw = cand
+    raw = raw or data.get("audio") or paths.AUDIO_FILE
     audio = _resolve_audio(path, raw) if raw else None
     return rig, audio
 
 
-def save_rig(path, rig, audio):
+def save_rig(path, rig, audio, cues=None):
     data = {
         "audio": _display_audio(path, audio) if audio else "",
         "keyframes": {
@@ -48,6 +59,8 @@ def save_rig(path, rig, audio):
             for name in rig.keys if rig.keys[name]
         },
     }
+    if cues:
+        data["cues"] = [[round(float(t), 4), s] for t, s in cues]
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
     print(f"Saved {path}")

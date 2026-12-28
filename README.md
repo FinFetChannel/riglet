@@ -5,6 +5,10 @@ parts, pose it on a timeline (IK, mirror, part swaps, lip-sync, cycles),
 then render video/PNG sequences or export rig JSON for your game — all with
 pygame + ffmpeg, no engine required.
 
+**[Play the web demo on itch.io](https://funfet.itch.io/riglet-demo)** —
+a paper-doll puppet with 5 clips including auto lip-sync, built with
+`cutout_player` from `game_test_model_sample/`.
+
 ## Install
 
 ```sh

@@ -11,3 +11,4 @@ cutout_preview.webm
 # machine-local app state
 settings.json
 projects.json
+cycles.json
