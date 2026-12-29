@@ -21,7 +21,8 @@ from . import paths
 from .paths import CANVAS_H, CANVAS_W
 from .rig import (
     BONE_BY_NAME, BONES, PAINT_ORDER, Rig, apply_rig_config, bone_handle,
-    bone_origin, lin_apply, mat_apply, mat_inv, mat_lin_inv,
+    bone_origin, coincident_jitter, lin_apply, mat_apply, mat_inv,
+    mat_lin_inv,
 )
 from .std_rig import build_standard_rig
 
@@ -42,20 +43,55 @@ def _png_files():
         return []
 
 
-def _mouth_files(ms=None):
-    """(dir, [pngs]) for mouth images — flat mouths/, legacy set subdir."""
-    d = os.path.join(paths.MOUTH_DIR, ms) if ms else paths.MOUTH_DIR
+def _mouth_sets():
+    """[(name, dir)] mouth sets — 'default' for flat mouths/, then subdirs."""
+    d = paths.MOUTH_DIR
     if not os.path.isdir(d):
-        d = paths.MOUTH_DIR
+        return []
     try:
-        files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
+        entries = sorted(os.listdir(d))
     except OSError:
-        files = []
-    return d, files
+        return []
+    out = []
+    if any(f.endswith(".png") for f in entries):
+        out.append(("default", d))
+    for sub in entries:
+        sd = os.path.join(d, sub)
+        if os.path.isdir(sd):
+            try:
+                if any(f.endswith(".png") for f in os.listdir(sd)):
+                    out.append((sub, sd))
+            except OSError:
+                pass
+    return out
+
+
+def _mouth_files(ms=None):
+    """(dir, [png basenames]) for one mouth set (default sorts first)."""
+    for name, d in _mouth_sets():
+        if ms in (None, "", name):
+            try:
+                files = sorted(f for f in os.listdir(d)
+                               if f.endswith(".png"))
+            except OSError:
+                files = []
+            return d, files
+    return paths.MOUTH_DIR, []
 
 
 def _mouth_pngs():
-    return _mouth_files()[1]
+    """One representative 'set/file.png' relpath per mouth set — the
+    picker only needs a placeholder image; visemes come from mouths/."""
+    out = []
+    for name, d in _mouth_sets():
+        try:
+            files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
+        except OSError:
+            continue
+        if files:
+            rel = files[0] if name == "default" else f"{name}/{files[0]}"
+            out.append(rel.replace(os.sep, "/"))
+    return out
 
 
 def _is_mouth_node(n):
@@ -127,6 +163,44 @@ def run_rig_editor(screen=None):
 
     def sel_node():
         return nodes[sel] if 0 <= sel < len(nodes) else None
+
+    def _png_entries():
+        """[(file, has_secondary)] — base part images only. Variant,
+        closed and bone-specific files are hidden; has_secondary marks
+        files that own variant/closed art (shown with '*' in the picker)."""
+        files = _png_files()
+        stems = {}
+        for f in files:
+            stems.setdefault(os.path.splitext(f)[0], f)
+        node_img = {}
+        for n in nodes:
+            if _is_mouth_node(n):
+                continue
+            img = (n.get("part") or {}).get("image")
+            if img:
+                node_img[n.get("name")] = img
+        hidden, owners = set(), set()
+        for f in files:
+            stem = os.path.splitext(f)[0]
+            # closed counterpart of this file
+            for cand in (stem.replace("open", "closed", 1),
+                         stem + "_closed"):
+                cf = stems.get(cand)
+                if cf and cf != f:
+                    hidden.add(cf)
+                    owners.add(f)
+            # shared-stem variants (<base_stem>_<label>)
+            pref = stem + "_"
+            for s2, f2 in stems.items():
+                if s2 != stem and s2.startswith(pref):
+                    hidden.add(f2)
+                    owners.add(f)
+            # bone-specific variants (<node>_<label>) owned by node image
+            for bn, bimg in node_img.items():
+                if bn and stem.startswith(bn + "_"):
+                    hidden.add(f)
+                    owners.add(bimg)
+        return [(f, f in owners) for f in files if f not in hidden]
 
     def world_mats():
         return rig.compute_world(0.0)
@@ -237,20 +311,38 @@ def run_rig_editor(screen=None):
         if not n:
             return
         p = n.get("part") or {}
-        md = files = None
-        if _is_mouth_node(n):
-            md, files = _mouth_files(p.get("mouth_set"))
+        mouth = _is_mouth_node(n)
+        if mouth:
+            # mouth images are paths relative to mouths/ ("set/A.png");
+            # cycle within the node's current set
+            cur = (p.get("image") or "").replace("\\", "/")
+            setname = (cur.split("/", 1)[0] if "/" in cur
+                       else p.get("mouth_set") or None)
+            known = {name for name, _ in _mouth_sets()}
+            if setname not in known:
+                s0 = _mouth_sets()
+                setname = s0[0][0] if s0 else None
+            md, files = _mouth_files(setname)
+            base = cur.split("/", 1)[1] if "/" in cur else cur
             files = [""] + files
+            try:
+                i = files.index(base)
+            except ValueError:
+                i = 0
+            img = files[(i + d) % len(files)]
+            if img and setname != "default":
+                img = f"{setname}/{img}"
+            src = paths.MOUTH_DIR
         else:
-            files = [""] + _png_files()
-        try:
-            i = files.index(p.get("image", ""))
-        except ValueError:
-            i = 0
-        img = files[(i + d) % len(files)]
+            files = [""] + [f for f, _ in _png_entries()]
+            try:
+                i = files.index(p.get("image", ""))
+            except ValueError:
+                i = 0
+            img = files[(i + d) % len(files)]
+            src = paths.PART_DIR
         if imageless(n) and img:
-            assign_part(n, img, md or paths.PART_DIR,
-                        mouth=md is not None)
+            assign_part(n, img, src, mouth=mouth)
             return
         n.setdefault("part", {})["image"] = img
         rebuild_one_part(n["name"])
@@ -276,7 +368,7 @@ def run_rig_editor(screen=None):
             panel_tab = act[1]
         elif kind == "scroll":
             if panel_tab == "images":
-                n_png = len(_png_files()) + len(_mouth_pngs())
+                n_png = (len(_png_entries()) + len(_mouth_pngs()))
                 png_scroll = max(0, min(png_scroll + act[1],
                                         max(0, n_png - VISIBLE)))
             else:
@@ -291,12 +383,12 @@ def run_rig_editor(screen=None):
             else:
                 add_node(act[1])
         elif kind == "add_mouth":
-            md, _ = _mouth_files()
+            # act[1] is a mouths/-relative path ("set/A.png" or "A.png")
             n = sel_node()
             if imageless(n):
-                assign_part(n, act[1], md, mouth=True)
+                assign_part(n, act[1], paths.MOUTH_DIR, mouth=True)
             else:
-                add_node(act[1], md, mouth=True)
+                add_node(act[1], paths.MOUTH_DIR, mouth=True)
         elif kind == "del":
             del_node()
         elif kind == "parent":
@@ -372,6 +464,10 @@ def run_rig_editor(screen=None):
                 return False
             if os.path.exists(os.path.join(paths.PART_DIR, img)):
                 return False
+            if "/" in img.replace("\\", "/"):
+                # mouths/-relative path ("set/A.png")
+                return not os.path.exists(
+                    os.path.join(paths.MOUTH_DIR, img))
             md, _ = _mouth_files(p.get("mouth_set"))
             return not os.path.exists(os.path.join(md, img))
 
@@ -414,15 +510,15 @@ def run_rig_editor(screen=None):
                     (PANEL_X + 12, y + 2))
                 y += 14
         else:
-            entries = ([("png", f) for f in _png_files()]
-                       + [("mouth", f) for f in _mouth_pngs()])
+            entries = ([("png", f, star) for f, star in _png_entries()]
+                       + [("mouth", f, False) for f in _mouth_pngs()])
             for i in range(png_scroll,
                            min(len(entries), png_scroll + VISIBLE)):
-                kind_e, val = entries[i]
+                kind_e, val, star = entries[i]
                 if kind_e == "png":
                     used = any((n.get("part") or {}).get("image") == val
                                and not _is_mouth_node(n) for n in nodes)
-                    label = val
+                    label = val + ("*" if star else "")
                     act = ("add_png", val)
                 else:
                     used = any((n.get("part") or {}).get("image") == val
@@ -619,6 +715,13 @@ def run_rig_editor(screen=None):
                 elif e.pos[1] < CANVAS_H:
                     wp = s2w(e.pos)
                     w = world_mats()
+                    # same coincident-handle jitter as the draw pass
+                    jp = {nm: w2s(bone_origin(w, nm))
+                          for nm in (n.get("name") for n in nodes)
+                          if nm in w}
+                    jit_px = coincident_jitter(list(jp.items()), 22.0)
+                    jit_w = {k: (v[0] / view.zoom, v[1] / view.zoom)
+                             for k, v in jit_px.items()}
                     n = sel_node()
                     rot_hit = False
                     if not pivot_mode and n and n["name"] in w:
@@ -628,7 +731,7 @@ def run_rig_editor(screen=None):
                                    <= 10.0 / view.zoom)
                     hit = (None if rot_hit
                            else _joint_hit(wp, w, nodes,
-                                           14.0 / view.zoom))
+                                           14.0 / view.zoom, jit_w))
                     if rot_hit:
                         drag["mode"] = "rot"
                         drag["center"] = bone_origin(w, n["name"])
@@ -726,11 +829,23 @@ def run_rig_editor(screen=None):
             q = w2s(p)
             return (round(q[0]), round(q[1]))
 
+        jpos = {}
+        for n in nodes:
+            name = n.get("name")
+            if name in world:
+                jpos[name] = S(bone_origin(world, name))
+        jit = coincident_jitter(list(jpos.items()), 22.0)
+
+        def JP(name):
+            p = jpos[name]
+            ox, oy = jit.get(name, (0.0, 0.0))
+            return (round(p[0] + ox), round(p[1] + oy))
+
         for n in nodes:
             name = n.get("name")
             if name not in world:
                 continue
-            jp = S(bone_origin(world, name))
+            jp = JP(name)
             is_sel = name == sel_name
             if is_sel and pivot_mode:
                 col = (255, 210, 80)
@@ -741,12 +856,13 @@ def run_rig_editor(screen=None):
             pygame.draw.circle(screen, col, jp,
                                10 if is_sel else 7, 4 if is_sel else 3)
             par = n.get("parent")
-            if par in world:
+            if par in jpos:
                 pygame.draw.line(screen, (90, 90, 110),
-                                 S(bone_origin(world, par)), jp, 1)
+                                 JP(par), jp, 1)
         if sel_name and sel_name in world and not pivot_mode:
             joint, rh = bone_handle(world, sel_name)
-            pygame.draw.line(screen, (255, 0, 80), S(joint), S(rh), 4)
+            pygame.draw.line(screen, (255, 0, 80), JP(sel_name),
+                             S(rh), 4)
             pygame.draw.circle(screen, (255, 0, 80), S(rh), 6, 4)
         screen.set_clip(old_clip)
 
@@ -771,15 +887,18 @@ def run_rig_editor(screen=None):
     return "back"
 
 
-def _joint_hit(wp, world, nodes, tol):
-    """Nearest joint handle within tol world units, or None."""
+def _joint_hit(wp, world, nodes, tol, jit=None):
+    """Nearest joint handle within tol world units, or None.
+    jit maps name -> world-unit offset matching the drawn handle."""
+    jit = jit or {}
     best, best_d = None, tol
     for n in nodes:
         name = n.get("name")
         if name not in world:
             continue
         x, y = bone_origin(world, name)
-        d = math.hypot(wp[0] - x, wp[1] - y)
+        ox, oy = jit.get(name, (0.0, 0.0))
+        d = math.hypot(wp[0] - x - ox, wp[1] - y - oy)
         if d < best_d:
             best, best_d = name, d
     return best

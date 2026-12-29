@@ -17,12 +17,13 @@ from . import presets as presets_mod
 from .lipsync import REST_SHAPE, get_cues, make_shape_lookup
 from . import paths
 from .paths import CANVAS_H, CANVAS_W, FPS
-from .pg_render import load_mouths, load_preview_parts, render_frame
+from .pg_render import (load_mouth_sets_pg as load_mouth_sets,
+                        load_preview_parts, render_frame)
 from .rig import (
-    BONE_BY_NAME, BONE_COLORS, BONES, PAINT_ORDER, SELECTABLE, Rig,
-    apply_model_config,
-    bone_handle, bone_origin, lin_apply, mat_lin_inv, pick_bone,
-    reset_model_bones, world_parent_matrix,
+    BONE_BY_NAME, BONE_COLORS, BONES, KEY_SNAP, PAINT_ORDER, SELECTABLE,
+    Rig, apply_model_config,
+    bone_handle, bone_origin, coincident_jitter, lin_apply, mat_lin_inv,
+    pick_bone, reset_model_bones, world_parent_matrix,
 )
 from .timeline import load_rig, save_rig
 
@@ -208,14 +209,14 @@ def run_editor(cycle=None, screen=None):
         for bname, kf in cycle["keys"].items():
             if bname in rig.keys:
                 rig.set_keys(bname, kf)
-        mouths = load_mouths()
+        mouths = load_mouth_sets()
         parts = load_preview_parts()
         shape_at = lambda t: REST_SHAPE
         duration = float(cycle["period"])
         audio = None
     else:
         rig, audio = load_rig(paths.TIMELINE_FILE)
-        mouths = load_mouths()
+        mouths = load_mouth_sets()
         parts = load_preview_parts()
         audio, audio_cands = resolve_audio(audio)
         shape_at = lambda t: REST_SHAPE
@@ -231,15 +232,15 @@ def run_editor(cycle=None, screen=None):
             f"riglet - {paths.project_title()}"
             + (f" · {cycle['name']}" if cycle_mode else ""))
     clock = pygame.time.Clock()
-    font = pygame.font.SysFont("monospace", 14)
-    small = pygame.font.SysFont("monospace", 11)
+    font = pygame.font.SysFont("monospace", 16)
+    small = pygame.font.SysFont("monospace", 14)
 
     state = {"playing": False, "base": 0.0, "play_t0": 0.0}
     shift_held = False
     sel = (SELECTABLE.index("armL") if "armL" in SELECTABLE else 0)
     held = set()
     adj_active = False
-    handle_state = {"rot": True, "move": False, "scale": False, "ik": False}
+    handle_state = {"rot": True, "scale": True, "ik": True, "move": False}
     prompt = None
     if audio_cands:
         prompt = ("audio_pick", audio_cands)
@@ -279,7 +280,9 @@ def run_editor(cycle=None, screen=None):
         state["playing"] = False
 
     def seek(t):
-        state["base"] = max(0.0, min(t, duration))
+        # quantize to frame boundaries so stepping/scrubbing is frame-accurate
+        t = round(max(0.0, min(t, duration)) * FPS) / FPS
+        state["base"] = min(t, duration)
         if cycle_mode or not music_ready():
             return
         pygame.mixer.music.play(start=state["base"])
@@ -371,7 +374,7 @@ def run_editor(cycle=None, screen=None):
         run_rig_editor(screen)
         reset_model_bones()
         apply_model_config()
-        mouths = load_mouths()
+        mouths = load_mouth_sets()
         parts = load_preview_parts()
         old_keys, period = rig.keys, rig.period
         rig = Rig()
@@ -422,10 +425,21 @@ def run_editor(cycle=None, screen=None):
     cycle_ui = None        # insert-cycle overlay state
     cycle_buttons = []
 
+    def _is_mouth_node(name):
+        return BONE_BY_NAME.get(name, {}).get("role") == "mouth"
+
     def _variant_list(name):
+        if _is_mouth_node(name):
+            # mouth sets double as variants; index 0 is the first set,
+            # so only sets[1:] appear here (same convention as parts)
+            return [(sname, None) for sname, _ in mouths[1:]]
         return (parts.get(name) or {}).get("variants") or []
 
     def _variant_label(name, vi):
+        if _is_mouth_node(name):
+            if 0 <= vi < len(mouths):
+                return mouths[vi][0]
+            return f"#{vi}"
         v = _variant_list(name)
         if vi <= 0:
             return "default"
@@ -457,12 +471,9 @@ def run_editor(cycle=None, screen=None):
         elif act == "key_next":
             jump_key(1)
         elif act == "handle_mode":
-            seq = ("rot", "ik", "move", "scale")
-            on = [k for k in seq if handle_state[k]]
-            i = seq.index(on[0]) if on else -1
-            nxt = seq[(i + 1) % len(seq)]
-            for k in seq:
-                handle_state[k] = (k == nxt)
+            # joint drag: IK <-> move; rot+scale handles always on
+            handle_state["move"] = not handle_state["move"]
+            handle_state["ik"] = not handle_state["ik"]
         elif act == "mirror":
             if not SELECTABLE:
                 return
@@ -470,7 +481,7 @@ def run_editor(cycle=None, screen=None):
             name = SELECTABLE[sel]
             _, kp = rig.ensure_key(name, cur)
             kp["mirror"] = 0.0 if kp.get("mirror", 0.0) > 0.5 else 1.0
-        elif act == "swap":
+        elif act in ("swap", "swap_prev", "swap_next"):
             if not SELECTABLE:
                 return
             name = SELECTABLE[sel]
@@ -481,12 +492,38 @@ def run_editor(cycle=None, screen=None):
             push_undo()
             _, kp = rig.ensure_key(name, cur)
             vi = int(kp.get("variant", 0.0) + 0.5)
-            kp["variant"] = float((vi + 1) % n)
+            step = -1 if act == "swap_prev" else 1
+            kp["variant"] = float((vi + step) % n)
         elif act == "del":
             if not SELECTABLE:
                 return
             push_undo()
             rig.delete_near(SELECTABLE[sel], cur)
+        elif act == "snap":
+            # backfill a key one frame before the playhead, copying the
+            # previous keyframe's pose, so the upcoming transition is
+            # (nearly) instant
+            if not SELECTABLE:
+                return
+            name = SELECTABLE[sel]
+            kf = rig.keys[name]
+            snap_t = cur - 1.0 / FPS
+            period = rig.period or 0.0
+            slot = round(snap_t * FPS) / FPS
+            if period:
+                slot %= period
+            # previous key = latest keyframe before the snap slot itself,
+            # so an existing key on the slot is replaced, not copied
+            prev = max(((kt, p) for kt, p in kf if kt < slot - 1e-3),
+                       key=lambda kp: kp[0], default=None)
+            if prev is None:
+                print(f"{name}: no previous keyframe to copy")
+                return
+            push_undo()
+            rig.delete_near(name, slot, window=KEY_SNAP * 0.6)
+            _, kp = rig.ensure_key(name, slot)
+            kp.update(prev[1])
+            print(f"{name}: held pose until {cur:.2f}s")
         elif act in ("hips_minus", "hips_plus"):
             if "hips" not in rig.keys:
                 return
@@ -645,19 +682,20 @@ def run_editor(cycle=None, screen=None):
     GROUPS = [
         ("playback", [
             ("play/pause [SPACE]", "play"),
-            ("frame", "dbl:seek_back|seek_fwd")]),
+            ("frame [ARROWS]", "dbl:seek_back|seek_fwd")]),
         ("select", [
-            ("bone", "dbl:bone_prev|bone_next"),
-            ("key", "dbl:key_prev|key_next"),
-            ("undo [C^Z]", "undo"), ("redo [C^Y]", "redo")]),
+            ("bone [TAB]", "dbl:bone_prev|bone_next"),
+            ("key [,.]", "dbl:key_prev|key_next"),
+            ("undo [Ctrl^Z]", "undo"), ("redo [Ctrl^Y]", "redo")]),
         ("handles", [
             ("handle mode", "handle_mode"),
-            ("mirror [M]", "mirror"), ("swap [V]", "swap")]),
+            ("mirror [M]", "mirror"), ("swap [V]", "dbl:swap_prev|swap_next")]),
         ("edit", [
-            ("del key [BKSP]", "del"), ("clear all [DEL]", "clear"),
-            ("insert cycle…", "cycle_insert")]),
+            ("remove key [BKSP]", "del"), ("snap hold [H]", "snap"),
+            ("clear all [DEL]", "clear"),
+            ("insert cycle [I]", "cycle_insert")]),
         ("save", [("save [S]", "save")]),
-        ("render", [("render… [ENTER]", "render_menu")]),
+        ("render", [("render [ENTER]", "render_menu")]),
         ("json", [("export json [J]", "export_json")]),
         ("editors", [("rig [R]", "rig"),
                      ("cycles [N]", "cycles")]),
@@ -684,7 +722,8 @@ def run_editor(cycle=None, screen=None):
             return (55, 105, 105)
         if act in ("del", "clear"):
             return (115, 70, 70)
-        if act == "handle_mode" or act in ("mirror", "swap"):
+        if act == "handle_mode" or act == "mirror" \
+                or act == "swap" or act.startswith("dbl:swap"):
             return (85, 70, 115)
         return (55, 65, 80)
 
@@ -718,15 +757,16 @@ def run_editor(cycle=None, screen=None):
                 elif act == "export_json" and cycle_mode:
                     label = "export cycle [J]"
                 elif act == "handle_mode":
-                    on = [k for k in ("rot", "ik", "move", "scale")
-                          if handle_state[k]]
-                    label = "handles: " + ("+".join(on) if on else "ik")
+                    joint = "move" if handle_state["move"] else "ik"
+                    label = f"{joint}+rot+scale [G]"
                 elif act.startswith("dbl:"):
                     a1, a2 = act[4:].split("|")
                     g1 = {"seek_back": "-", "bone_prev": "<",
-                          "key_prev": "<", "dur_minus": "-"}[a1]
+                          "key_prev": "<", "dur_minus": "-",
+                          "swap_prev": "<"}[a1]
                     g2 = {"seek_fwd": "+", "bone_next": ">",
-                          "key_next": ">", "dur_plus": "+"}[a2]
+                          "key_next": ">", "dur_plus": "+",
+                          "swap_next": ">"}[a2]
                     label = f"{g1} {label} {g2}"
                 rect = pygame.Rect(CANVAS_W + 12, y, 176, 24)
                 pygame.draw.rect(screen, btn_color(act), rect,
@@ -750,9 +790,6 @@ def run_editor(cycle=None, screen=None):
                     tl_buttons.append((rect, act))
                 y += 28
             y += 2
-        screen.blit(small.render(
-            SELECTABLE[sel] if SELECTABLE else "(empty rig)", True,
-            (200, 200, 200)), (CANVAS_W + 12, CANVAS_H + TL_H - 30))
 
     ABORT_RECT = pygame.Rect(CANVAS_W - 118, CANVAS_H + 5, 110, 20)
 
@@ -965,10 +1002,12 @@ def run_editor(cycle=None, screen=None):
                     tl_action("render_menu")
                 elif e.key == pygame.K_r:
                     tl_action("rig")
+                elif e.key == pygame.K_g:
+                    tl_action("handle_mode")
                 elif e.key == pygame.K_h:
-                    handle_state["rot"] = not handle_state["rot"]
-                elif e.key == pygame.K_i:
-                    handle_state["ik"] = not handle_state["ik"]
+                    tl_action("snap")
+                elif e.key == pygame.K_i and not cycle_mode:
+                    tl_action("cycle_insert")
                 elif e.key == pygame.K_m:
                     if SELECTABLE:
                         push_undo()
@@ -977,7 +1016,7 @@ def run_editor(cycle=None, screen=None):
                         kp["mirror"] = (0.0 if kp.get("mirror", 0.0) > 0.5
                                         else 1.0)
                 elif e.key == pygame.K_v:
-                    tl_action("swap")
+                    tl_action("swap_next")
                 elif e.key == pygame.K_BACKSPACE:
                     if SELECTABLE:
                         push_undo()
@@ -986,7 +1025,7 @@ def run_editor(cycle=None, screen=None):
                             print(f"deleted key on {name} near {t:.2f}s")
                 elif e.key in (pygame.K_LEFT, pygame.K_RIGHT,
                                pygame.K_UP, pygame.K_DOWN):
-                    frames = 1 if e.mod & pygame.KMOD_SHIFT else 4
+                    frames = 4 if e.mod & pygame.KMOD_SHIFT else 1
                     step = frames / FPS
                     back = e.key in (pygame.K_LEFT, pygame.K_UP)
                     seek(t - step if back else t + step)
@@ -996,10 +1035,6 @@ def run_editor(cycle=None, screen=None):
                                else sel + 1) % len(SELECTABLE)
                 elif e.key in (pygame.K_COMMA, pygame.K_PERIOD):
                     jump_key(-1 if e.key == pygame.K_COMMA else 1)
-                elif e.key == pygame.K_g:
-                    handle_state["move"] = not handle_state["move"]
-                elif e.key == pygame.K_b:
-                    handle_state["scale"] = not handle_state["scale"]
                 elif e.key == pygame.K_DELETE:
                     tl_action("clear")
                 elif e.key == pygame.K_MINUS:
@@ -1073,10 +1108,18 @@ def run_editor(cycle=None, screen=None):
                             drag.update(bone=selname, mode="rot",
                                         center=joint, axis=None, last=wp)
                         else:
+                            # same coincident-handle jitter as draw
+                            jp = {nm: w2s(bone_origin(world, nm))
+                                  for nm in SELECTABLE if nm in world}
+                            jit_px = coincident_jitter(
+                                list(jp.items()), 20.0)
+                            jit_w = {k: (v[0] / view.zoom,
+                                         v[1] / view.zoom)
+                                     for k, v in jit_px.items()}
                             hit = pick_bone(
                                 wp, world, tol=11.0 / view.zoom,
                                 joint_order=list(reversed(SELECTABLE)),
-                                joint_nearest=False)
+                                joint_nearest=False, jit=jit_w)
                             if hit:
                                 sel = SELECTABLE.index(hit)
                                 if handle_state["move"]:
@@ -1176,15 +1219,28 @@ def run_editor(cycle=None, screen=None):
         # bone joints + selected handles
         world = rig.compute_world(t)
         selname = SELECTABLE[sel] if SELECTABLE else None
+        jpos = {nm: S(bone_origin(world, nm))
+                for nm in SELECTABLE if nm in world}
+        jit = coincident_jitter(list(jpos.items()), 20.0)
         for name in SELECTABLE:
-            p = S(bone_origin(world, name))
+            if name not in jpos:
+                continue
+            p0 = jpos[name]
+            ox, oy = jit.get(name, (0.0, 0.0))
+            p = (round(p0[0] + ox), round(p0[1] + oy))
             is_sel = name == selname
             pygame.draw.circle(screen,
-                               (255, 255, 255) if is_sel else (255, 105, 255),
-                               p, 10 if is_sel else 8, 5 if is_sel else 4)
+                               (255, 255, 255) if is_sel else (255, 0, 255),
+                               p, 12 if is_sel else 10, 7 if is_sel else 5)
         if selname is not None:
             joint, rh = bone_handle(world, selname)
-            sj, sr = S(joint), S(rh)
+            if selname in jpos:
+                p0 = jpos[selname]
+                ox, oy = jit.get(selname, (0.0, 0.0))
+                sj = (round(p0[0] + ox), round(p0[1] + oy))
+            else:
+                sj = S(joint)
+            sr = S(rh)
             if handle_state["scale"]:
                 m = world[selname]["M"]
                 ax, ay = m[0], m[2]
@@ -1198,8 +1254,8 @@ def run_editor(cycle=None, screen=None):
                 pygame.draw.line(screen, (255, 0, 80), sj, sr, 4)
                 pygame.draw.circle(screen, (255, 0, 80), sr, 6, 4)
             if handle_state["move"]:
-                pygame.draw.rect(screen, (255, 255, 255),
-                                 (sj[0] - 4, sj[1] - 4, 8, 8), 1)
+                pygame.draw.rect(screen, (0, 155, 255),
+                                 (sj[0] - 8, sj[1] - 8, 16, 16), 5)
         screen.set_clip(old_clip)
 
         # ---- timeline ----
@@ -1230,14 +1286,11 @@ def run_editor(cycle=None, screen=None):
                         f"fps={clock.get_fps():.0f}  "
                         f"bone={selname}  dx={pose['dx']:6.1f} "
                         f"dy={pose['dy']:6.1f} ang={pose['angle']:6.1f} "
-                        f"scale={pose['scale']:.2f} "
+                        f"scale={pose['scale']:.2f} \n"
                         f"mir={int(pose.get('mirror', 0.0) > 0.5)}"
                         f"{vtxt}")
             screen.blit(font.render(info_txt, True, (200, 200, 200)),
                         (6, 4))
-            screen.blit(small.render(selname, True, BONE_COLORS[
-                SELECTABLE.index(selname) % len(BONE_COLORS)]),
-                (tx1 - 70, CANVAS_H + 4))
         else:
             screen.blit(font.render(
                 f"{t:5.2f}s / {duration:5.2f}s  fps={clock.get_fps():.0f}  "

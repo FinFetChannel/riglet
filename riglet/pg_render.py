@@ -1,24 +1,23 @@
 """Pillow-free pygame rendering shared by the editors and runtime.
 
-Provides pygame part/mouth loaders and a render_frame() that returns a
-pygame Surface (drop-in for the old PIL render_frame). Node-role based:
-mouth nodes draw from the viseme set, eye nodes swap to their closed sprite,
-everything else draws its part. Uses cutout_player for the transform math so
-the editors, exporter, and runtime share one implementation.
+Thin adapter over cutout_player: part/mouth loading and per-node draw
+selection live there so the editors, exporter, and runtime share one
+implementation. This module only supplies the uncached pygame loaders
+and the paths.*-based asset locations.
 """
-
-import os
 
 import pygame
 
-from .cutout_player import (blit_similarity, mat_mul, part_src_to_local,
-                            part_variant_paths)
+from .cutout_player import (draw_part, load_mouth_sets, load_part_entry,
+                            mat_mul, mouth_surface, part_src_to_local,
+                            part_surface)
 from . import paths
 from .paths import CANVAS_H, CANVAS_W
 from .rig import BONE_BY_NAME, PAINT_ORDER, blink_at
 
 __all__ = [
-    "PART_DEFAULTS", "load_mouths_pg", "load_one_part", "load_parts_pg",
+    "PART_DEFAULTS", "load_mouth_sets_pg", "load_mouths_pg",
+    "load_one_part", "load_parts_pg",
     "part_src_to_local", "render_frame", "render_frame_pg",
     # aliases matching the old render.py names
     "load_mouths", "load_parts", "load_preview_parts",
@@ -54,17 +53,6 @@ PART_DEFAULTS = {
 }
 
 # ---------------- asset loading (pygame surfaces) ----------------
-def _part_image(image):
-    """Resolve a part image: PART_DIR first, MOUTH_DIR as fallback."""
-    path = os.path.join(paths.PART_DIR, image)
-    if os.path.exists(path):
-        return paths.PART_DIR, path
-    alt = os.path.join(paths.MOUTH_DIR, image)
-    if os.path.exists(alt):
-        return paths.MOUTH_DIR, alt
-    return paths.PART_DIR, path
-
-
 def _load_surface(path):
     surf = pygame.image.load(path)
     if pygame.display.get_surface() is not None \
@@ -73,38 +61,14 @@ def _load_surface(path):
     return surf
 
 
-def _closed_path(image, base):
-    stem, ext = os.path.splitext(image)
-    for cand in (stem.replace("open", "closed", 1), stem + "_closed"):
-        p = os.path.join(base, cand + ext)
-        if os.path.exists(p):
-            return p
-    return None
-
-
 def load_one_part(node):
     """One node's sprite as {"surface", "cfg", ["closed"]}, or None."""
     pcfg = node.get("part")
     if (not node.get("name") or not pcfg or not pcfg.get("image")
             or node.get("role") == "mouth"):
         return None
-    base, path = _part_image(pcfg["image"])
-    if not os.path.exists(path):
-        return None
-    entry = {"surface": _load_surface(path), "cfg": pcfg}
-    closed = _closed_path(pcfg["image"], base)
-    if closed:
-        entry["closed"] = _load_surface(closed)
-    variants = []
-    for label, vpath in part_variant_paths(pcfg["image"], base,
-                                          node.get("name")):
-        try:
-            variants.append((label, _load_surface(vpath)))
-        except pygame.error:
-            continue
-    if variants:
-        entry["variants"] = variants
-    return entry
+    return load_part_entry(pcfg, paths.PART_DIR, paths.MOUTH_DIR,
+                           node.get("name"), _load_surface)
 
 
 def load_parts_pg(cfg=None):
@@ -125,34 +89,18 @@ def load_parts_pg(cfg=None):
     return parts
 
 
+def load_mouth_sets_pg():
+    """[(name, {shape: surf})] — see cutout_player.load_mouth_sets."""
+    return load_mouth_sets(paths.MOUTH_DIR, _load_surface)
+
+
 def load_mouths_pg():
-    """All viseme PNGs in mouths/ — flat, or legacy mouths/<set>/."""
-    d = paths.MOUTH_DIR
-    if not os.path.isdir(d):
-        return {}
-    files = [f for f in sorted(os.listdir(d)) if f.endswith(".png")]
-    if not files:
-        for sub in sorted(os.listdir(d)):
-            sd = os.path.join(d, sub)
-            if os.path.isdir(sd):
-                files = [f for f in sorted(os.listdir(sd))
-                         if f.endswith(".png")]
-                if files:
-                    d = sd
-                    break
-    return {fn[:-4]: _load_surface(os.path.join(d, fn)) for fn in files}
+    """First mouth set's {shape: surf} — kept for simple callers."""
+    sets = load_mouth_sets_pg()
+    return sets[0][1] if sets else {}
 
 
 # ---------------- drawing ----------------
-def draw_part_pg(target, cfg, surf, world_m, pose_mirror):
-    px, py = cfg.get("pivot", [0, 0])
-    if bool(cfg.get("mirror")) != bool(pose_mirror):
-        surf = pygame.transform.flip(surf, True, False)
-        px = surf.get_width() - px
-    local = part_src_to_local(dict(cfg, mirror=False, pivot=[px, py]))
-    blit_similarity(target, surf, mat_mul(world_m, local), (px, py))
-
-
 def render_frame(t, rig, mouth_shape, mouths, parts=None, scale=1.0):
     """Render one frame at time t as a pygame Surface (alpha preserved).
 
@@ -160,6 +108,11 @@ def render_frame(t, rig, mouth_shape, mouths, parts=None, scale=1.0):
     but returns a Surface instead of a PIL Image.
     """
     parts = parts or {}
+    # mouths may be a {shape: surf} dict, a list of set dicts, or
+    # [(name, dict)] pairs (load_mouth_sets_pg); the mouth node's
+    # variant key picks the set
+    raw = mouths if isinstance(mouths, (list, tuple)) else [mouths]
+    msets = [m[1] if isinstance(m, (list, tuple)) else m for m in raw]
     scale = float(scale)
     w = max(1, round(CANVAS_W * scale))
     h = max(1, round(CANVAS_H * scale))
@@ -184,23 +137,18 @@ def render_frame(t, rig, mouth_shape, mouths, parts=None, scale=1.0):
         mirror = pose.get("mirror", 0.0) > 0.5
 
         if role == "mouth" or name == "mouth":
-            m = mouths.get(mouth_shape) if mouth_shape else None
+            m = mouth_surface(msets, pose.get("variant", 0.0), mouth_shape)
             cfg = node.get("part")
             if m is not None and cfg:
-                draw_part_pg(surf, cfg, m, world[name]["M"], mirror)
+                draw_part(surf, cfg, m, world[name]["M"], mirror)
             continue
 
         entry = parts.get(name)
         if entry is None:
             continue
-        s = entry["surface"]
-        vi = max(0, int(pose.get("variant", 0.0) + 0.5))
-        if vi > 0 and entry.get("variants"):
-            s = entry["variants"][min(vi, len(entry["variants"])) - 1][1]
-        elif (role == "eye" or name.startswith("eye")) and blink \
-                and "closed" in entry:
-            s = entry["closed"]
-        draw_part_pg(surf, entry["cfg"], s, world[name]["M"], mirror)
+        is_eye = role == "eye" or name.startswith("eye")
+        s = part_surface(entry, pose.get("variant", 0.0), is_eye, blink)
+        draw_part(surf, entry["cfg"], s, world[name]["M"], mirror)
 
     return surf
 

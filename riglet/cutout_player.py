@@ -24,6 +24,8 @@ from collections import OrderedDict
 
 import pygame
 
+from .lipsync import make_shape_lookup
+
 CANVAS_W = 800
 CANVAS_H = 800
 
@@ -67,6 +69,12 @@ def blink_at(t):
 
 
 # ---------------- pose sampling ----------------
+# fields consumed as thresholds/indices — they step at keyframes rather
+# than interpolating (a variant/mirror/blink swap shouldn't ease through
+# fractional values mid-interval)
+_DISCRETE_KEYS = ("variant", "mirror", "blink")
+
+
 def sample_pose(times, poses, t, period=None):
     if not times:
         return dict(POSE_ZERO)
@@ -82,7 +90,8 @@ def sample_pose(times, poses, t, period=None):
     t0, t1 = times[i - 1], times[i]
     f = (t - t0) / (t1 - t0)
     p0, p1 = poses[i - 1], poses[i]
-    return {k: p0[k] + (p1[k] - p0[k]) * f for k in POSE_KEYS}
+    return {k: (p0[k] if k in _DISCRETE_KEYS
+                else p0[k] + (p1[k] - p0[k]) * f) for k in POSE_KEYS}
 
 
 # ---------------- affine ----------------
@@ -160,14 +169,18 @@ def part_variant_paths(image, base, bone_name):
         fstem, fext = os.path.splitext(fn)
         if fext.lower() != ext:
             continue
+        label = None
+        target = None
         if bone_name and fstem.startswith(bone_name + "_"):
             label = fstem[len(bone_name) + 1:]
-            if label:
-                specific[label] = os.path.join(base, fn)
+            target = specific
         elif fstem.startswith(stem + "_"):
             label = fstem[len(stem) + 1:]
-            if label:
-                shared[label] = os.path.join(base, fn)
+            target = shared
+        # closed sprites ("*_closed", "*_<label>_closed" and the
+        # open->closed rename) are blink art, never variants
+        if label and not (label == "closed" or label.startswith("closed_")):
+            target[label] = os.path.join(base, fn)
     merged = dict(shared)
     merged.update(specific)
     return sorted(merged.items())
@@ -192,6 +205,139 @@ def blit_similarity(target, surf, mat, pivot):
     Py = c * px + d * py + f
     target.blit(rot, (round(Px - (rw / 2.0 + ox)),
                       round(Py - (rh / 2.0 + oy))))
+
+
+# ---------------- shared asset loading / draw helpers ----------------
+# Used by both CutoutModel (runtime) and pg_render (editors) so the two
+# render paths can't drift apart.
+
+def closed_path(image, base):
+    """Closed-blink sprite for an image, or None."""
+    stem, ext = os.path.splitext(image)
+    for cand in (stem.replace("open", "closed", 1), stem + "_closed"):
+        p = os.path.join(base, cand + ext)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def resolve_part_image(image, part_dir, mouth_dir):
+    """Resolve a part image: part_dir first, mouth_dir as fallback.
+    Returns (base_dir, path)."""
+    path = os.path.join(part_dir, image)
+    if os.path.exists(path):
+        return part_dir, path
+    alt = os.path.join(mouth_dir, image)
+    if os.path.exists(alt):
+        return mouth_dir, alt
+    return part_dir, path
+
+
+def load_part_entry(pcfg, part_dir, mouth_dir, bone_name, loader):
+    """One part's {"surface", "cfg", ["closed"], ["variants"]} or None.
+
+    ``loader`` maps a path to a surface (cached or not). Variants are
+    (label, surface[, closed_surface]) tuples.
+    """
+    image = pcfg.get("image")
+    if not image:
+        return None
+    base, path = resolve_part_image(image, part_dir, mouth_dir)
+    if not os.path.exists(path):
+        return None
+    try:
+        surf = loader(path)
+    except (pygame.error, OSError):
+        return None
+    entry = {"surface": surf, "cfg": pcfg}
+    closed = closed_path(image, base)
+    if closed:
+        try:
+            entry["closed"] = loader(closed)
+        except (pygame.error, OSError):
+            pass
+    variants = []
+    for label, vpath in part_variant_paths(image, base, bone_name):
+        try:
+            vsurf = loader(vpath)
+        except (pygame.error, OSError):
+            continue
+        vclosed = None
+        vc = closed_path(os.path.basename(vpath), base)
+        if vc:
+            try:
+                vclosed = loader(vc)
+            except (pygame.error, OSError):
+                pass
+        variants.append((label, vsurf, vclosed))
+    if variants:
+        entry["variants"] = variants
+    return entry
+
+
+def load_mouth_sets(mouth_dir, loader):
+    """[(name, {shape: surf})] — subdirs of mouth_dir are named sets
+    (e.g. mouths/front/A.png, mouths/side/A.png) selected by the mouth
+    node's 'variant' key; flat PNGs form a single 'default' set.
+    'default' sorts first, then alphabetically."""
+    d = mouth_dir
+    if not os.path.isdir(d):
+        return []
+    try:
+        entries = sorted(os.listdir(d))
+    except OSError:
+        return []
+    sets = {}
+    top = [f for f in entries if f.endswith(".png")]
+    if top:
+        sets["default"] = {
+            fn[:-4]: loader(os.path.join(d, fn)) for fn in top}
+    for sub in entries:
+        sd = os.path.join(d, sub)
+        if not os.path.isdir(sd):
+            continue
+        pngs = [f for f in sorted(os.listdir(sd)) if f.endswith(".png")]
+        if pngs:
+            sets[sub] = {fn[:-4]: loader(os.path.join(sd, fn))
+                         for fn in pngs}
+    return sorted(sets.items(),
+                  key=lambda kv: (kv[0] != "default", kv[0]))
+
+
+def part_surface(entry, variant, is_eye, blink):
+    """Surface to draw for a part entry at a discrete variant index."""
+    surf = entry["surface"]
+    vi = max(0, int(variant + 0.5))
+    if vi > 0 and entry.get("variants"):
+        v = entry["variants"][min(vi, len(entry["variants"])) - 1]
+        surf = v[1]
+        if is_eye and blink and len(v) > 2 and v[2] is not None:
+            surf = v[2]
+    elif is_eye and blink and "closed" in entry:
+        surf = entry["closed"]
+    return surf
+
+
+def mouth_surface(msets, variant, shape):
+    """Surface for a mouth set index + viseme shape, or None.
+
+    ``msets`` is a list of {shape: surf} dicts (see load_mouth_sets)."""
+    if not shape or not msets:
+        return None
+    vi = max(0, int(variant + 0.5))
+    m = msets[min(vi, len(msets) - 1)]
+    d = m[1] if isinstance(m, (list, tuple)) else m
+    return d.get(shape)
+
+
+def draw_part(target, cfg, surf, world_m, pose_mirror):
+    """Blit a part surface through its local transform + world matrix."""
+    px, py = cfg.get("pivot", [0, 0])
+    if bool(cfg.get("mirror")) != bool(pose_mirror):
+        surf = pygame.transform.flip(surf, True, False)
+        px = surf.get_width() - px
+    local = part_src_to_local(dict(cfg, mirror=False, pivot=[px, py]))
+    blit_similarity(target, surf, mat_mul(world_m, local), (px, py))
 
 
 # ---------------- skeleton + rig ----------------
@@ -237,7 +383,12 @@ def normalize_nodes(raw_nodes):
     return built
 
 
-class _KeyRig:
+class KeyRig:
+    """Keyframed skeleton: name -> sorted [(t, pose)] plus lookup index.
+
+    Base for both the runtime clip rig (arbitrary model bones) and the
+    editor's Rig (BONES global + key editing)."""
+
     def __init__(self, bones):
         self.bones = bones
         self.by_name = {b["name"]: b for b in bones}
@@ -271,7 +422,8 @@ class _KeyRig:
                      b["x"] + p["dx"], b["y"] + p["dy"])
             pm = world.get(b["parent"]) if b["parent"] else None
             m = mat_mul(pm["M"], local) if pm else local
-            world[b["name"]] = {"M": m}
+            angle = (pm["angle"] if pm else 0.0) + b["a0"] + p["angle"]
+            world[b["name"]] = {"M": m, "angle": angle}
         return world
 
 
@@ -309,18 +461,10 @@ def _shape_lookup(cues):
         return None
     if not cues:
         return None
-    starts = [t for t, _ in cues]
-    shapes = [s for _, s in cues]
-    lead = 1.0 / 24.0          # LEAD_FRAMES / FPS, same as lipsync
-
-    def shape_at(t):
-        i = bisect.bisect_right(starts, t + lead) - 1
-        return shapes[max(0, min(i, len(shapes) - 1))]
-
-    return shape_at
+    return make_shape_lookup(cues)
 
 
-def _cue_lookup(audio_path):
+def _cues_cache_lookup(audio_path):
     """mouth shape_at(t) from a '<audio>.cues.json' cache, or None."""
     cache = str(audio_path) + ".cues.json"
     if not os.path.exists(cache):
@@ -342,7 +486,7 @@ class Clip:
         self.name = name or os.path.splitext(os.path.basename(rig_path))[0]
         self.fps = fps
 
-        self.rig = _KeyRig(model.bones)
+        self.rig = KeyRig(model.bones)
         period = 0.0
         for bone_name, kf in data.get("keyframes", {}).items():
             self.rig.set_keys(bone_name, kf)
@@ -357,7 +501,7 @@ class Clip:
         self.period = period or 1.0
         self.audio = _resolve_clip_audio(data.get("audio"), rig_path)
         self.shape_at = (_shape_lookup(data["cues"]) if data.get("cues")
-                         else _cue_lookup(self.audio) if self.audio
+                         else _cues_cache_lookup(self.audio) if self.audio
                          else None)
 
 
@@ -379,7 +523,8 @@ class CutoutModel:
         self.bones = normalize_nodes(self.cfg_data.get("nodes"))
         self.by_name = {b["name"]: b for b in self.bones}
         self.parts = self._load_parts()
-        self.mouths = self._load_mouths()
+        self.mouth_sets = self._load_mouth_sets()
+        self.mouths = (self.mouth_sets[0][1] if self.mouth_sets else {})
         self.order = (self.cfg_data.get("render_order")
                       or [b["name"] for b in self.bones])
 
@@ -395,13 +540,7 @@ class CutoutModel:
     # ---- assets ----
     def _part_image(self, image):
         """Resolve a part image: part_dir first, mouths/ as fallback."""
-        path = os.path.join(self.part_dir, image)
-        if os.path.exists(path):
-            return self.part_dir, path
-        alt = os.path.join(self.mouth_dir, image)
-        if os.path.exists(alt):
-            return self.mouth_dir, alt
-        return self.part_dir, path
+        return resolve_part_image(image, self.part_dir, self.mouth_dir)
 
     def _load_parts(self):
         parts = {}
@@ -411,51 +550,14 @@ class CutoutModel:
             cfg = bone.get("part")
             if not cfg or not cfg.get("image"):
                 continue
-            base, path = self._part_image(cfg["image"])
-            try:
-                surf = _load(path)
-            except (pygame.error, FileNotFoundError):
-                continue
-            entry = {"surface": surf, "cfg": cfg}
-            closed = self._closed_path(cfg["image"], base)
-            if closed:
-                entry["closed"] = _load(closed)
-            variants = []
-            for label, vpath in part_variant_paths(cfg["image"], base,
-                                                  bone["name"]):
-                try:
-                    variants.append((label, _load(vpath)))
-                except (pygame.error, FileNotFoundError):
-                    continue
-            if variants:
-                entry["variants"] = variants
-            parts[bone["name"]] = entry
+            entry = load_part_entry(cfg, self.part_dir, self.mouth_dir,
+                                    bone["name"], _load)
+            if entry is not None:
+                parts[bone["name"]] = entry
         return parts
 
-    def _closed_path(self, image, base):
-        stem, ext = os.path.splitext(image)
-        for cand in (stem.replace("open", "closed", 1), stem + "_closed"):
-            p = os.path.join(base, cand + ext)
-            if os.path.exists(p):
-                return p
-        return None
-
-    def _load_mouths(self):
-        """All viseme PNGs in mouths/ — flat, or legacy mouths/<set>/."""
-        d = self.mouth_dir
-        if not os.path.isdir(d):
-            return {}
-        files = [f for f in sorted(os.listdir(d)) if f.endswith(".png")]
-        if not files:
-            for sub in sorted(os.listdir(d)):
-                sd = os.path.join(d, sub)
-                if os.path.isdir(sd):
-                    files = [f for f in sorted(os.listdir(sd))
-                             if f.endswith(".png")]
-                    if files:
-                        d = sd
-                        break
-        return {fn[:-4]: _load(os.path.join(d, fn)) for fn in files}
+    def _load_mouth_sets(self):
+        return load_mouth_sets(self.mouth_dir, _load)
 
     # ---- manual view / crop ----
     def set_view(self, x=None, y=None, w=None, h=None):
@@ -519,7 +621,7 @@ class CutoutModel:
 
         head = clip.rig.pose("head", t) if "head" in clip.rig.keys else {}
         blink = head.get("blink", 0.0) > 0.5 or blink_at(t)
-        mouths = self.mouths
+        mouth_sets = self.mouth_sets
 
         for name in self.order:
             if name not in world:
@@ -530,24 +632,20 @@ class CutoutModel:
             mirror = pose.get("mirror", 0.0) > 0.5
 
             if role == "mouth" or name == "mouth":
-                surf = mouths.get(mouth_shape) if mouth_shape else None
+                surf = mouth_surface(mouth_sets, pose.get("variant", 0.0),
+                                     mouth_shape)
                 cfg = node.get("part")
                 if surf is not None and cfg:
-                    self._draw_part(canvas, cfg, surf, world[name]["M"], mirror)
+                    draw_part(canvas, cfg, surf, world[name]["M"], mirror)
                 continue
 
             entry = self.parts.get(name)
             if entry is None:
                 continue
-            surf = entry["surface"]
-            vi = max(0, int(pose.get("variant", 0.0) + 0.5))
-            if vi > 0 and entry.get("variants"):
-                surf = entry["variants"][min(vi,
-                                              len(entry["variants"])) - 1][1]
-            elif (role == "eye" or name.startswith("eye")) and blink \
-                    and "closed" in entry:
-                surf = entry["closed"]
-            self._draw_part(canvas, entry["cfg"], surf, world[name]["M"], mirror)
+            is_eye = role == "eye" or name.startswith("eye")
+            surf = part_surface(entry, pose.get("variant", 0.0),
+                                is_eye, blink)
+            draw_part(canvas, entry["cfg"], surf, world[name]["M"], mirror)
 
         # smooth down-scale kills the per-part rounding wobble
         if self.ss != 1:
@@ -558,13 +656,7 @@ class CutoutModel:
         return canvas
 
     def _draw_part(self, target, cfg, surf, W, pose_mirror):
-        px, py = cfg.get("pivot", [0, 0])
-        eff = bool(cfg.get("mirror")) != bool(pose_mirror)
-        if eff:
-            surf = pygame.transform.flip(surf, True, False)
-            px = surf.get_width() - px
-        L = part_src_to_local(dict(cfg, mirror=False, pivot=[px, py]))
-        blit_similarity(target, surf, mat_mul(W, L), (px, py))
+        draw_part(target, cfg, surf, W, pose_mirror)
 
 
 # ---------------- animator ----------------
@@ -611,5 +703,8 @@ class Animator:
         return rect
 
 
-__all__ = ["Clip", "CutoutModel", "Animator", "blink_at",
-           "part_src_to_local", "part_variant_paths", "mat_mul"]
+__all__ = ["Clip", "CutoutModel", "Animator", "KeyRig", "blink_at",
+           "blit_similarity", "closed_path", "draw_part", "lin_apply",
+           "load_mouth_sets", "load_part_entry", "mat_lin_inv", "mat_mul",
+           "mouth_surface", "part_src_to_local", "part_surface",
+           "part_variant_paths", "resolve_part_image"]

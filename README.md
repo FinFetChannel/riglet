@@ -86,8 +86,10 @@ anim.set_mouth("X")             # viseme shape, if lip-syncing
 
 Exported `*_rig_vN.json` / `*_cycle_*_vN.json` files load directly via
 `model.clip()` — keyframes and per-bone `variant`/`mirror` pose fields all
-carry over. `game_test_model_sample/` is a runnable demo: drop rig
-JSONs into its `output/` and run `test_game.py` from that folder.
+carry over. `mouths/` subfolders are named mouth sets the mouth node's
+`variant` key selects (flat PNGs = `default` set).
+`game_test_model_sample/` is a runnable demo: drop rig JSONs into its
+`output/` and run `test_game.py` from that folder.
 
 ## Layout
 

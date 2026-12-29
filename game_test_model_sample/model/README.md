@@ -24,8 +24,13 @@ the PNGs in this folder. It looks for these slots:
 | `eye_open`/`eye` | eyeL / eyeR (blink) |
 | `eyebrow`    | browL / browR      |
 
-Mouth shapes are the PNGs directly in `mouths/` (`A.png`…`X.png`); the mouth
+Mouth shapes are the PNGs in `mouths/` (`A.png`…`X.png`); the mouth
 node just needs `role: "mouth"` and any image name from that folder.
+Subfolders of `mouths/` are named **mouth sets** (e.g. `mouths/front/`,
+`mouths/side/`) holding the same shape names — the mouth node's `variant`
+keyframe selects the set (0 = first/`default`, then alphabetical), so
+different camera angles can have their own viseme art. Flat `mouths/*.png`
+is a single `default` set.
 
 ## Filename convention
 

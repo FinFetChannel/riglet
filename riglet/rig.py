@@ -6,13 +6,13 @@ import math
 
 from . import paths
 from .cutout_player import (
-    POSE_KEYS, POSE_ZERO, blink_at, lin_apply, mat_apply, mat_inv,
+    POSE_KEYS, POSE_ZERO, KeyRig, blink_at, lin_apply, mat_apply, mat_inv,
     mat_lin_inv, mat_mul, normalize_nodes, sample_pose,
 )
 
 # ---------------- keyframe editing ----------------
 
-KEY_SNAP = 0.05
+KEY_SNAP = 1.0 / paths.FPS   # one frame — keys always land on frame boundaries
 MIN_HOLD_FRAMES = 2
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
@@ -108,37 +108,43 @@ reset_model_bones()
 apply_model_config()
 
 
-class Rig:
-    """Keyframed skeleton: name -> sorted [(t, pose)] plus lookup index."""
+class Rig(KeyRig):
+    """Editor-side keyframed skeleton: KeyRig over the BONES global plus
+    keyframe editing (ensure/delete)."""
 
     def __init__(self):
-        self.keys = {b["name"]: [] for b in BONES}
-        self.times = {b["name"]: [] for b in BONES}
-        self.period = None  # loop length; None = linear timeline
-
-    def set_keys(self, name, kf):
-        if name not in self.keys:
-            return
-        kf = sorted(((float(t), {k: float(p.get(k, POSE_ZERO[k]))
-                                 for k in POSE_KEYS})
-                     for t, p in kf), key=lambda kp: kp[0])
-        self.keys[name] = kf
-        self.times[name] = [t for t, _ in kf]
-
-    def pose(self, name, t):
-        poses = [p for _, p in self.keys[name]]
-        return sample_pose(self.times[name], poses, t, period=self.period)
+        super().__init__(BONES)
 
     def ensure_key(self, name, t):
         """Return (key_time, pose) at snapped t, creating it if needed."""
-        snap = round(t / KEY_SNAP) * KEY_SNAP
-        snap = round(snap, 4)
+        # quantize to the same frame time seek() produces — do NOT round
+        # to decimals: a key stored even 1e-5 after the playhead's frame
+        # time falls into the next sampling interval and edits appear dead
+        snap = round(t * paths.FPS) / paths.FPS
         if self.period:
             snap %= self.period
         kf = self.keys[name]
-        for kt, kp in kf:
-            if abs(kt - snap) < KEY_SNAP / 2:
-                return kt, kp
+        # merge window can contain near-duplicate keys (e.g. legacy
+        # 0.05-grid keys next to frame-grid keys); keep the nearest and
+        # drop the rest so edits always land on the displayed key
+        cands = [(abs(kt - snap), i, kt, kp)
+                 for i, (kt, kp) in enumerate(kf)
+                 if abs(kt - snap) < KEY_SNAP / 2]
+        if cands:
+            cands.sort(key=lambda c: c[0])
+            _, keep_i, kt, kp = cands[0]
+            drop = {i for _, i, _, _ in cands[1:]}
+            # normalize the kept key onto the frame grid — heals legacy
+            # keys stored at off-grid times (they'd stay invisible to
+            # edits otherwise)
+            if drop or abs(kt - snap) > 1e-6:
+                kept = [(snap if i == keep_i else t_, p_)
+                        for i, (t_, p_) in enumerate(kf) if i not in drop]
+                kept.sort(key=lambda kv: kv[0])
+                self.keys[name] = kept
+                self.times[name] = [t_ for t_, _ in kept]
+                kt = snap
+            return kt, kp
         pose = self.pose(name, snap)
         kf.append((snap, pose))
         kf.sort(key=lambda kp: kp[0])
@@ -153,22 +159,6 @@ class Rig:
             self.times[name] = [t_ for t_, _ in kf]
             return True
         return False
-
-    def compute_world(self, t):
-        """name -> {"M": affine, "angle": deg} for time t."""
-        world = {}
-        for b in BONES:
-            pose = self.pose(b["name"], t)
-            th = math.radians(b["a0"] + pose["angle"])
-            s = pose["scale"]
-            c, sn = math.cos(th), math.sin(th)
-            local = (c * s, -sn * s, sn * s, c * s,
-                     b["x"] + pose["dx"], b["y"] + pose["dy"])
-            pm = world.get(b["parent"]) if b["parent"] else None
-            m = mat_mul(pm["M"], local) if pm else local
-            angle = (pm["angle"] if pm else 0.0) + b["a0"] + pose["angle"]
-            world[b["name"]] = {"M": m, "angle": angle}
-        return world
 
 
 def bone_origin(world, name):
@@ -187,6 +177,28 @@ def bone_handle(world, name):
     return (ox, oy), (ox + ax / norm * length, oy + ay / norm * length)
 
 
+def handle_jitter(name):
+    """Deterministic pixel offset separating coincident editor handles."""
+    h = 2166136261
+    for ch in str(name):
+        h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    ang = (h % 628) / 100.0
+    rad = 9.0 + (h % 5) * 2.0
+    return (math.cos(ang) * rad, math.sin(ang) * rad)
+
+
+def coincident_jitter(items, radius):
+    """{key: (dx, dy)} pixel offsets for items with a neighbor within
+    radius; items are (key, (x, y)) pairs in pixel space."""
+    out = {}
+    for k, p in items:
+        for k2, q in items:
+            if k2 != k and math.hypot(p[0] - q[0], p[1] - q[1]) <= radius:
+                out[k] = handle_jitter(k)
+                break
+    return out
+
+
 def world_parent_matrix(rig, t, bone):
     """World matrix of bone's parent (identity for roots)."""
     if bone["parent"] is None:
@@ -194,20 +206,25 @@ def world_parent_matrix(rig, t, bone):
     return rig.compute_world(t)[bone["parent"]]["M"]
 
 
-def pick_bone(pos, world, tol=14.0, joint_order=None, joint_nearest=True):
-    """Pick a bone by joint proximity."""
+def pick_bone(pos, world, tol=14.0, joint_order=None, joint_nearest=True,
+              jit=None):
+    """Pick a bone by joint proximity. jit maps name -> world-unit
+    offset (editor handle jitter); defaults to exact joint positions."""
     joints = joint_order or [b["name"] for b in BONES]
+    jit = jit or {}
     if joint_nearest:
         best, best_d = None, tol
         for name in joints:
             x, y = bone_origin(world, name)
-            d = math.hypot(pos[0] - x, pos[1] - y)
+            ox, oy = jit.get(name, (0.0, 0.0))
+            d = math.hypot(pos[0] - x - ox, pos[1] - y - oy)
             if d < best_d:
                 best, best_d = name, d
         return best
     for name in joints:
         x, y = bone_origin(world, name)
-        if math.hypot(pos[0] - x, pos[1] - y) <= tol:
+        ox, oy = jit.get(name, (0.0, 0.0))
+        if math.hypot(pos[0] - x - ox, pos[1] - y - oy) <= tol:
             return name
     return None
 
@@ -217,6 +234,7 @@ __all__ = [
     "IDENTITY", "KEY_SNAP", "MIN_HOLD_FRAMES", "PAINT_ORDER",
     "POSE_KEYS", "POSE_ZERO", "Rig", "SELECTABLE",
     "apply_bone_overrides", "apply_model_config", "apply_rig_config",
+    "coincident_jitter", "handle_jitter",
     "blink_at", "bone_handle", "bone_origin", "lin_apply", "mat_apply",
     "mat_inv", "mat_lin_inv", "mat_mul", "pick_bone", "reset_model_bones",
     "sample_pose", "world_parent_matrix",
