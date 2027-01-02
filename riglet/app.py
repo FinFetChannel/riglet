@@ -56,7 +56,7 @@ def main():
         _open_project(os.path.dirname(os.path.abspath(args.export)))
 
     if args.export:
-        _, audio = load_rig(args.export)
+        _, audio, _ = load_rig(args.export)
         audio, cands = resolve_audio(audio)
         if audio is None and cands:
             print("multiple audio files found; using "

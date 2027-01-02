@@ -62,10 +62,13 @@ def run_cycles_editor(screen):
             return
         name, period, keys = cyc
         from .timeline_editor import run_editor
-        new_keys = run_editor({"name": name, "period": period, "keys": keys},
-                              screen=screen)
-        if new_keys is not None:
-            slots[sel] = {"name": name, "period": period, "keys": new_keys}
+        res = run_editor({"name": name, "period": period, "keys": keys},
+                         screen=screen)
+        if res is not None and res[0] is not None:
+            new_keys, new_period = res
+            slots[sel] = {"name": name,
+                          "period": new_period or period,
+                          "keys": new_keys}
             cycles_mod.save_slots(slots)
 
     def clear_slot():

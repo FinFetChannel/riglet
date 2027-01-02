@@ -18,9 +18,7 @@ from .rig import BONE_BY_NAME, PAINT_ORDER, blink_at
 __all__ = [
     "PART_DEFAULTS", "load_mouth_sets_pg", "load_mouths_pg",
     "load_one_part", "load_parts_pg",
-    "part_src_to_local", "render_frame", "render_frame_pg",
-    # aliases matching the old render.py names
-    "load_mouths", "load_parts", "load_preview_parts",
+    "part_src_to_local", "render_frame",
 ]
 
 
@@ -151,10 +149,3 @@ def render_frame(t, rig, mouth_shape, mouths, parts=None, scale=1.0):
         draw_part(surf, entry["cfg"], s, world[name]["M"], mirror)
 
     return surf
-
-
-# ---------------- aliases matching the old render.py API ----------------
-render_frame_pg = render_frame
-load_parts = load_parts_pg
-load_preview_parts = load_parts_pg
-load_mouths = load_mouths_pg

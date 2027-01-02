@@ -28,7 +28,7 @@ def load_rig(path=None):
     path = path or paths.TIMELINE_FILE
     rig = Rig()
     if not os.path.exists(path):
-        return rig, paths.AUDIO_FILE
+        return rig, paths.AUDIO_FILE, None
     with open(path) as f:
         data = json.load(f)
     for name, kf in data.get("keyframes", {}).items():
@@ -47,10 +47,15 @@ def load_rig(path=None):
             raw = cand
     raw = raw or data.get("audio") or paths.AUDIO_FILE
     audio = _resolve_audio(path, raw) if raw else None
-    return rig, audio
+    duration = data.get("duration")
+    try:
+        duration = float(duration) if duration is not None else None
+    except (TypeError, ValueError):
+        duration = None
+    return rig, audio, duration
 
 
-def save_rig(path, rig, audio, cues=None):
+def save_rig(path, rig, audio, cues=None, duration=None):
     data = {
         "audio": _display_audio(path, audio) if audio else "",
         "keyframes": {
@@ -59,6 +64,8 @@ def save_rig(path, rig, audio, cues=None):
             for name in rig.keys if rig.keys[name]
         },
     }
+    if duration is not None:
+        data["duration"] = duration
     if cues:
         data["cues"] = [[round(float(t), 4), s] for t, s in cues]
     with open(path, "w") as f:

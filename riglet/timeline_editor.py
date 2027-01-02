@@ -18,7 +18,7 @@ from .lipsync import REST_SHAPE, get_cues, make_shape_lookup
 from . import paths
 from .paths import CANVAS_H, CANVAS_W, FPS
 from .pg_render import (load_mouth_sets_pg as load_mouth_sets,
-                        load_preview_parts, render_frame)
+                        load_parts_pg, render_frame)
 from .rig import (
     BONE_BY_NAME, BONE_COLORS, BONES, KEY_SNAP, PAINT_ORDER, SELECTABLE,
     Rig, apply_model_config,
@@ -210,17 +210,19 @@ def run_editor(cycle=None, screen=None):
             if bname in rig.keys:
                 rig.set_keys(bname, kf)
         mouths = load_mouth_sets()
-        parts = load_preview_parts()
+        parts = load_parts_pg()
         shape_at = lambda t: REST_SHAPE
         duration = float(cycle["period"])
+        result["period"] = duration
         audio = None
     else:
-        rig, audio = load_rig(paths.TIMELINE_FILE)
+        rig, audio, saved_duration = load_rig(paths.TIMELINE_FILE)
         mouths = load_mouth_sets()
-        parts = load_preview_parts()
+        parts = load_parts_pg()
         audio, audio_cands = resolve_audio(audio)
         shape_at = lambda t: REST_SHAPE
-        duration = _silent_duration()
+        duration = (saved_duration if saved_duration
+                    else _silent_duration())
         if audio is not None:
             start_audio_load()
     saved_fp = _rig_fingerprint(rig)
@@ -312,8 +314,9 @@ def run_editor(cycle=None, screen=None):
                     if t < duration - 1e-4]
                 for b in rig.keys if rig.keys[b]
             }
+            result["period"] = duration
         else:
-            save_rig(paths.TIMELINE_FILE, rig, audio, cues)
+            save_rig(paths.TIMELINE_FILE, rig, audio, cues, duration)
         saved_fp = _rig_fingerprint(rig)
 
     def load_cycle(idx):
@@ -325,8 +328,11 @@ def run_editor(cycle=None, screen=None):
         for bname in rig.keys:
             rig.set_keys(bname, tiled.get(bname, []))
 
-    def insert_cycle(idx, t0, cycles):
-        """Overwrite [t0, t0 + cycles*period) with slot keys, keep the rest."""
+    def insert_cycle(idx, t0, cycles, blend=True):
+        """Overwrite [t0, t0 + cycles*period) with slot keys, keep the rest.
+
+        blend=True only touches bones the cycle animates; blend=False wipes
+        every bone's keys in the span first (full replace)."""
         cyc = _load_cycles()[idx]
         if not cyc:
             return
@@ -350,6 +356,8 @@ def run_editor(cycle=None, screen=None):
         lo, hi = t0, t0 + span
         push_undo()
         for bname in rig.keys:
+            if blend and bname not in tiled:
+                continue    # bones the cycle doesn't animate keep their keys
             kept = [(t, p) for t, p in rig.keys[bname]
                     if t < lo - 1e-4 or t > hi + 1e-4]
             rig.set_keys(bname, kept + tiled.get(bname, []))
@@ -361,6 +369,18 @@ def run_editor(cycle=None, screen=None):
             return
         _, fn, _ = plist[idx]
         keys = cycles_mod.normalize_keys(fn(duration), duration)
+        # carry the current hips transform into the baked preset, same as
+        # insert_cycle: shift by (current pose - preset start pose)
+        hips_keys = keys.get("hips", [])
+        if hips_keys and "hips" in rig.keys:
+            cur = rig.pose("hips", playhead())
+            p0 = dict(hips_keys[0][1])
+            for _kt, p in hips_keys:
+                p["dx"] += cur["dx"] - p0["dx"]
+                p["dy"] += cur["dy"] - p0["dy"]
+                p["angle"] += cur["angle"] - p0["angle"]
+                p["scale"] *= (cur["scale"] / p0["scale"]
+                               if p0["scale"] else 1.0)
         push_undo()
         for bname in rig.keys:
             rig.set_keys(bname, keys.get(bname, []))
@@ -375,7 +395,7 @@ def run_editor(cycle=None, screen=None):
         reset_model_bones()
         apply_model_config()
         mouths = load_mouth_sets()
-        parts = load_preview_parts()
+        parts = load_parts_pg()
         old_keys, period = rig.keys, rig.period
         rig = Rig()
         rig.period = period
@@ -537,6 +557,15 @@ def run_editor(cycle=None, screen=None):
             duration = max(1.0, round(
                 duration + (step if act == "dur_plus" else -step), 2))
             state["base"] = min(state["base"], duration)
+            if cycle_mode:
+                # the loop period IS the duration; keep key times wrapped
+                # into [0, period) and drop keys the shorter loop excludes
+                rig.period = duration
+                for bname in rig.keys:
+                    kept = [(t, p) for t, p in rig.keys[bname]
+                            if t < duration - 1e-4]
+                    if len(kept) != len(rig.keys[bname]):
+                        rig.set_keys(bname, kept)
         elif act == "clear":
             clear_all()
         elif act == "undo":
@@ -552,16 +581,7 @@ def run_editor(cycle=None, screen=None):
             export_json()
         elif act == "cycle_insert":
             if not cycle_mode:
-                cl = _load_cycles()
-                slots = [(i, c) for i, c in enumerate(cl) if c]
-                if slots:
-                    cycle_ui = {"phase": "slot", "sel": 0, "scroll": 0,
-                                "vis": max(4, (CANVAS_H - 170) // 38),
-                                "slots": [(i, c[0], float(c[1]))
-                                          for i, c in slots],
-                                "idx": 0, "count": 1, "max_count": 1}
-                else:
-                    print("no cycles assigned (press N)")
+                open_cycle_ui()
         elif act == "rig":
             enter_rig()
         elif act == "cycles":
@@ -631,14 +651,13 @@ def run_editor(cycle=None, screen=None):
             name = cycle.get("name") or "cycle"
             safe = "".join(c if c.isalnum() or c in "-_" else "_"
                            for c in name) or "cycle"
-            period = float(cycle.get("period") or duration)
             export_animation(
-                {"name": name, "period": period,
-                 "keyframes": cycles_mod.normalize_keys(rig.keys, period)},
+                {"name": name, "period": duration,
+                 "keyframes": cycles_mod.normalize_keys(rig.keys, duration)},
                 f"cycle_{safe}")
         else:
             dst = export_file_path("rig", "json")
-            save_rig(dst, rig, audio, cues)
+            save_rig(dst, rig, audio, cues, duration)
 
     def cycle_ui_activate(act):
         """Apply a cycle-overlay action (shared by keys and clicks)."""
@@ -657,11 +676,15 @@ def run_editor(cycle=None, screen=None):
             if act[0] == "c_adj":
                 ui["count"] = max(1, min(ui["max_count"],
                                          ui["count"] + act[1]))
+            elif act[0] == "c_blend":
+                ui["blend"] = not ui["blend"]
             elif act[0] == "c_insert":
-                insert_cycle(ui["idx"], playhead(), ui["count"])
+                insert_cycle(ui["idx"], playhead(), ui["count"],
+                             ui["blend"])
                 cycle_ui = None
             elif act[0] == "c_fill":
-                insert_cycle(ui["idx"], playhead(), ui["max_count"])
+                insert_cycle(ui["idx"], playhead(), ui["max_count"],
+                             ui["blend"])
                 cycle_ui = None
             elif act[0] == "c_replace":
                 ui["phase"], ui["sel"] = "replace", 0
@@ -673,6 +696,23 @@ def run_editor(cycle=None, screen=None):
                 cycle_ui = None
             else:
                 ui["phase"], ui["sel"] = "count", 2
+
+    def open_cycle_ui(idx=None):
+        """Open the insert-cycle overlay; idx pre-picks a slot (number keys)."""
+        nonlocal cycle_ui
+        cl = _load_cycles()
+        slots = [(i, c) for i, c in enumerate(cl) if c]
+        if not slots:
+            pause()
+            from .cycles_editor import run_cycles_editor
+            run_cycles_editor(screen)
+            return
+        cycle_ui = {"phase": "slot", "sel": 0, "scroll": 0,
+                    "vis": max(4, (CANVAS_H - 170) // 38),
+                    "slots": [(i, c[0], float(c[1])) for i, c in slots],
+                    "idx": 0, "count": 1, "max_count": 1, "blend": True}
+        if idx is not None and idx < len(cl) and cl[idx]:
+            cycle_ui_activate(("pick", idx, cl[idx][0]))
 
     tx0, tx1 = 20, CANVAS_W - 20
 
@@ -702,8 +742,10 @@ def run_editor(cycle=None, screen=None):
         ("duration", [("duration", "dbl:dur_minus|dur_plus")]),
     ]
     if cycle_mode:
-        GROUPS = [g for g in GROUPS
-                  if g[0] not in ("render", "duration")]
+        GROUPS = [g for g in GROUPS if g[0] != "render"]
+        GROUPS = [("period", [("period", "dbl:dur_minus|dur_plus")])
+                  if h == "duration" else (h, defs)
+                  for h, defs in GROUPS]
         GROUPS = [(h, [d for d in defs
                        if d[1] not in ("cycles", "cycle_insert")])
                   for h, defs in GROUPS]
@@ -873,18 +915,10 @@ def run_editor(cycle=None, screen=None):
                                 if was:
                                     start_playing()
                         prompt = None
-                    elif (isinstance(prompt, tuple) and prompt[0] == "cycle"
-                            and pygame.K_1 <= e.key <= pygame.K_9):
-                        insert_cycle(prompt[1], playhead(),
-                                     e.key - pygame.K_1 + 1)
-                        prompt = None
                     elif e.key == pygame.K_y:
                         if kind == "save":
                             save()
                             running = False
-                        elif (isinstance(prompt, tuple)
-                                and prompt[0] == "cycle"):
-                            load_cycle(prompt[1])
                         prompt = None
                     elif e.key == pygame.K_n:
                         if kind == "save":
@@ -950,6 +984,8 @@ def run_editor(cycle=None, screen=None):
                         elif pygame.K_1 <= e.key <= pygame.K_9:
                             ui["count"] = min(
                                 ui["max_count"], e.key - pygame.K_1 + 1)
+                        elif e.key == pygame.K_b:
+                            cycle_ui_activate(("c_blend",))
                         elif e.key in (pygame.K_UP, pygame.K_DOWN):
                             ui["sel"] = (ui["sel"] +
                                          (1 if e.key == pygame.K_DOWN
@@ -1048,9 +1084,7 @@ def run_editor(cycle=None, screen=None):
                     if cycle_mode:
                         load_preset_into_cycle(idx)
                     else:
-                        cl = _load_cycles()
-                        if idx < len(cl) and cl[idx]:
-                            prompt = ("cycle", idx, cl[idx][0])
+                        open_cycle_ui(idx)
                 elif e.key in ADJ:
                     if not adj_active:
                         push_undo()
@@ -1111,8 +1145,9 @@ def run_editor(cycle=None, screen=None):
                             # same coincident-handle jitter as draw
                             jp = {nm: w2s(bone_origin(world, nm))
                                   for nm in SELECTABLE if nm in world}
-                            jit_px = coincident_jitter(
-                                list(jp.items()), 20.0)
+                            jit_px = ({} if state["playing"] else
+                                      coincident_jitter(
+                                          list(jp.items()), 20.0))
                             jit_w = {k: (v[0] / view.zoom,
                                          v[1] / view.zoom)
                                      for k, v in jit_px.items()}
@@ -1221,7 +1256,23 @@ def run_editor(cycle=None, screen=None):
         selname = SELECTABLE[sel] if SELECTABLE else None
         jpos = {nm: S(bone_origin(world, nm))
                 for nm in SELECTABLE if nm in world}
-        jit = coincident_jitter(list(jpos.items()), 20.0)
+        jit = ({} if state["playing"]
+               else coincident_jitter(list(jpos.items()), 20.0))
+
+        def JP2(name):
+            p0 = jpos[name]
+            ox, oy = jit.get(name, (0.0, 0.0))
+            return (round(p0[0] + ox), round(p0[1] + oy))
+
+        # bone links
+        for name in SELECTABLE:
+            if name not in jpos:
+                continue
+            par = BONE_BY_NAME.get(name, {}).get("parent")
+            if par in jpos:
+                pygame.draw.line(screen, (255, 224, 64),
+                                 JP2(par), JP2(name), 3)
+
         for name in SELECTABLE:
             if name not in jpos:
                 continue
@@ -1334,7 +1385,7 @@ def run_editor(cycle=None, screen=None):
             if ui["phase"] == "slot":
                 rows = min(len(ui["slots"]), ui["vis"])
             else:
-                rows = 4 if ui["phase"] == "count" else 2
+                rows = 5 if ui["phase"] == "count" else 2
             h = 58 + rows * 38 + (44 if ui["phase"] == "count" else 0) + 26
             bx = CANVAS_W // 2 - w // 2
             by = CANVAS_H // 2 - h // 2
@@ -1419,9 +1470,21 @@ def run_editor(cycle=None, screen=None):
                                 (rect.x + 12, rect.y + 8))
                     cycle_buttons.append((rect, act))
                     y += 38
+                # blend/replace toggle (not part of [UP/DOWN] nav)
+                brect = pygame.Rect(bx + 12, y, w - 24, 32)
+                pygame.draw.rect(screen, (45, 48, 55), brect,
+                                 border_radius=5)
+                pygame.draw.rect(screen, (90, 100, 115), brect, 1,
+                                 border_radius=5)
+                blab = ("blend: keep other bones' keys [B]" if ui["blend"]
+                        else "replace: wipe span on all bones [B]")
+                screen.blit(small.render(blab, True, (230, 230, 230)),
+                            (brect.x + 12, brect.y + 8))
+                cycle_buttons.append((brect, ("c_blend",)))
+                y += 38
                 screen.blit(small.render(
-                    "[<][>] count - [1-9] set - [ENTER] ok - "
-                    "[ESC] back", True, (150, 150, 150)),
+                    "[<][>] count - [1-9] set - [B] blend - "
+                    "[ENTER] ok - [ESC] back", True, (150, 150, 150)),
                     (bx + 16, by + h - 22))
             else:
                 screen.blit(small.render(
@@ -1463,12 +1526,8 @@ def run_editor(cycle=None, screen=None):
                     screen.blit(small.render(l, True, (230, 230, 230)),
                                 (bx + 14, by + 8 + i * 16))
             else:
-                if prompt == "save":
-                    txt = ("save cycle?" if cycle_mode else "save rig?")
-                    txt += " [Y]es [N]o [ESC]cancel"
-                else:
-                    txt = (f"'{prompt[2]}'? [Y] replace all · "
-                           "[1-9] insert N cycles here · [N]o")
+                txt = ("save cycle?" if cycle_mode else "save rig?")
+                txt += " [Y]es [N]o [ESC]cancel"
                 tw = small.size(txt)[0]
                 pygame.draw.rect(screen, (20, 20, 20),
                                  (CANVAS_W // 2 - tw // 2 - 14,
@@ -1490,7 +1549,8 @@ def run_editor(cycle=None, screen=None):
 
     if not cycle_mode:
         pygame.quit()
-    return result["keys"]
+        return result["keys"]
+    return result["keys"], result.get("period")
 
 
 __all__ = ["run_editor"]

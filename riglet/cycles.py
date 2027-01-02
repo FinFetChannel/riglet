@@ -11,7 +11,7 @@ the insert-cycle overlay and the cycles editor.
 import json
 import os
 
-from .paths import APP_ROOT
+from .paths import APP_ROOT, FPS
 from .rig import POSE_KEYS, POSE_ZERO
 
 CYCLES_FILE = os.path.join(APP_ROOT, "cycles.json")
@@ -50,7 +50,7 @@ def normalize_keys(keys, period):
     for bone, kfs in keys.items():
         by_t = {}
         for t, p in kfs:
-            tt = round(float(t), 4)
+            tt = round(float(t) * FPS) / FPS
             if -1e-4 <= tt < period - 1e-4:
                 by_t[max(tt, 0.0)] = _norm_pose(p)
         out[bone] = sorted(by_t.items())
@@ -85,7 +85,7 @@ def tile_cycle(cycle, t0, span):
         base = t0 + rep * period
         for bone, kfs in keys.items():
             for t, p in kfs:
-                tt = round(base + t, 4)
+                tt = round((base + t) * FPS) / FPS
                 if t0 - 1e-4 <= tt <= t0 + span + 1e-4:
                     out.setdefault(bone, []).append((tt, dict(p)))
     for bone in out:

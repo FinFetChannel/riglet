@@ -583,7 +583,11 @@ def run_rig_editor(screen=None):
             pygame.draw.line(screen, (90, 100, 115),
                              (rect.centerx, rect.y + 3),
                              (rect.centerx, rect.bottom - 3), 1)
-            ts = small.render("order", True, (215, 215, 215))
+            order = cfg["render_order"]
+            i = (order.index(n["name"]) + 1
+                 if n and n["name"] in order else 0)
+            ts = small.render(f"order {i}/{len(order)}", True,
+                              (215, 215, 215))
             screen.blit(ts, (rect.centerx - ts.get_width() // 2,
                              rect.centery - ts.get_height() // 2))
             hl = rect.w // 2
@@ -610,6 +614,7 @@ def run_rig_editor(screen=None):
                      10.0, 1.0)
             step_row(f"a0 = {float(n.get('a0', 0.0)):.1f}", "node", "a0",
                      10.0, 1.0)
+            order_row()
             has_part = "part" in n
             if has_part:
                 p = n["part"]
@@ -634,15 +639,11 @@ def run_rig_editor(screen=None):
                            ("delete", ("del",)),
                            ("clear all", ("clear_all",)),
                            ("standard rig", ("standard_rig",)),
-                           ("order", ("order_row",)),
                            ("pivot drag [P]", ("pivot_mode",)),
                            ("save [S]", ("save",)),
                            ("back [ESC]", ("back",))):
             if act[0] == "pivot_mode":
                 label = f"pivot drag [{'ON' if pivot_mode else 'off'}]"
-            if act == ("order_row",):
-                order_row()
-                continue
             color = ((115, 70, 70) if act[0] in ("del", "clear_all")
                      else (60, 110, 90) if act[0] == "standard_rig"
                      else (45, 100, 215) if act[0] == "back"
@@ -793,21 +794,16 @@ def run_rig_editor(screen=None):
                             dwx = wp[0] - drag["last"][0]
                             dwy = wp[1] - drag["last"][1]
                             drag["last"] = wp
-                            # move the joint like a normal drag ...
-                            linv = mat_lin_inv(parent_world_mat(n))
-                            dx, dy = lin_apply(linv, dwx, dwy)
-                            n["x"] = round(float(n.get("x", 0.0)) + dx, 2)
-                            n["y"] = round(float(n.get("y", 0.0)) + dy, 2)
-                            # ... and compensate the pivot so the sprite
-                            # stays fixed on screen (pivot slides along it)
+                            # move the sprite with the cursor: the joint
+                            # stays put, the pivot shifts opposite the drag
                             cl = lin_apply(
                                 mat_lin_inv(w[n["name"]]["M"]), dwx, dwy)
                             jinv = mat_lin_inv(part_src_to_local(n["part"]))
                             sdx, sdy = lin_apply(jinv, cl[0], cl[1])
                             p = n["part"]
                             pv = list(p.get("pivot") or [0.0, 0.0])
-                            pv[0] = round(pv[0] + sdx, 1)
-                            pv[1] = round(pv[1] + sdy, 1)
+                            pv[0] = round(pv[0] - sdx, 1)
+                            pv[1] = round(pv[1] - sdy, 1)
                             p["pivot"] = pv
                             rebuild_skeleton()
                             rebuild_one_part(n["name"])
@@ -841,6 +837,18 @@ def run_rig_editor(screen=None):
             ox, oy = jit.get(name, (0.0, 0.0))
             return (round(p[0] + ox), round(p[1] + oy))
 
+        # bone links at the true pivot positions
+        for n in nodes:
+            name = n.get("name")
+            if name in world and name in jpos:
+                par = n.get("parent")
+                if par in jpos:
+                    pygame.draw.line(screen, (255, 224, 64),
+                                     jpos[par], jpos[name], 3)
+        # phantom markers show where the links actually meet
+        for p in jpos.values():
+            pygame.draw.circle(screen, (130, 130, 130), p, 4, 1)
+
         for n in nodes:
             name = n.get("name")
             if name not in world:
@@ -855,10 +863,6 @@ def run_rig_editor(screen=None):
                 col = (255, 105, 255)
             pygame.draw.circle(screen, col, jp,
                                10 if is_sel else 7, 4 if is_sel else 3)
-            par = n.get("parent")
-            if par in jpos:
-                pygame.draw.line(screen, (90, 90, 110),
-                                 JP(par), jp, 1)
         if sel_name and sel_name in world and not pivot_mode:
             joint, rh = bone_handle(world, sel_name)
             pygame.draw.line(screen, (255, 0, 80), JP(sel_name),
@@ -877,7 +881,7 @@ def run_rig_editor(screen=None):
                              border_radius=6)
             screen.blit(small.render(txt, True, (230, 230, 230)),
                         (CANVAS_W // 2 - tw // 2, CANVAS_H // 2 - 8))
-        status = (f"pivot={'ON - drag handle to re-anchor' if pivot_mode else 'off'}  "
+        status = (f"pivot={'ON - drag moves sprite' if pivot_mode else 'off'}  "
                   "joint:select/move  rot-handle:rotate  empty:pan  "
                   "wheel:zoom  shift=small steps")
         screen.blit(small.render(status, True, (50, 50, 50)),
